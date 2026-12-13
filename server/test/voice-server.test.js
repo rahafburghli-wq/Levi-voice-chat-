@@ -32,14 +32,14 @@ function connect(url) {
   });
 }
 
-async function join(socket, group, password, nickname) {
+async function join(socket, group, password, nickname, action = "join") {
   const resultPromise = waitForMessage(socket, message =>
     message.type === "joined" || message.type === "error");
-  socket.send(JSON.stringify({ type: "join", group, password, nickname }));
+  socket.send(JSON.stringify({ type: "join", action, group, password, nickname }));
   return resultPromise;
 }
 
-test("TLS group relay checks password, relays voice, and enforces 10 users", async t => {
+test("TLS group relay creates groups, joins only existing groups, relays voice, and enforces 10 users", async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "levi-voice-"));
   const keyPath = path.join(directory, "server.key");
   const certPath = path.join(directory, "server.crt");
@@ -71,16 +71,30 @@ test("TLS group relay checks password, relays voice, and enforces 10 users", asy
 
   const first = await connect(url);
   sockets.push(first);
-  const firstJoin = await join(first, "Raid Team", "correct-horse-battery", "Player1");
+  const firstJoin = await join(first, "Raid Team", "correct-horse-battery", "Player1", "create");
   assert.equal(firstJoin.type, "joined");
+  assert.equal(firstJoin.created, true);
   assert.equal(firstJoin.count, 1);
   assert.equal(firstJoin.maxUsers, 10);
+
+  const duplicateCreator = await connect(url);
+  sockets.push(duplicateCreator);
+  const duplicateCreate = await join(duplicateCreator, "Raid Team", "correct-horse-battery", "PlayerDuplicate", "create");
+  assert.equal(duplicateCreate.type, "error");
+  assert.equal(duplicateCreate.code, "group-exists");
+
+  const missingGroup = await connect(url);
+  sockets.push(missingGroup);
+  const missingJoin = await join(missingGroup, "No Such Group", "correct-horse-battery", "PlayerMissing", "join");
+  assert.equal(missingJoin.type, "error");
+  assert.equal(missingJoin.code, "group-not-found");
 
   const second = await connect(url);
   sockets.push(second);
   const secondJoin = await join(second, "raid team", "correct-horse-battery", "Player2");
   assert.equal(secondJoin.type, "joined");
   assert.equal(secondJoin.count, 2);
+  assert.equal(secondJoin.created, false);
 
   const relayed = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("No voice packet was relayed")), 2000);
