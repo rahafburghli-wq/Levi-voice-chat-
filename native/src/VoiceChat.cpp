@@ -118,7 +118,7 @@ std::string websocketAccept(std::string_view key) {
   static constexpr char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   const std::string input = std::string(key) + guid;
   unsigned char digest[20]{};
-  if (mbedtls_sha1_ret(reinterpret_cast<const unsigned char *>(input.data()),
+  if (mbedtls_sha1(reinterpret_cast<const unsigned char *>(input.data()),
                        input.size(), digest) != 0) {
     return {};
   }
@@ -363,7 +363,7 @@ public:
       return false;
     }
     unsigned char digest[32]{};
-    ret = mbedtls_sha256_ret(peer->raw.p, peer->raw.len, digest, 0);
+    ret = mbedtls_sha256(peer->raw.p, peer->raw.len, digest, 0);
     if (ret != 0) return tlsError("certificate fingerprint", ret);
     const auto actual = hexEncode(digest, sizeof(digest));
     const auto expected = normalizeFingerprint(settings.certificateSha256);
