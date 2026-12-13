@@ -1316,7 +1316,7 @@ private:
     pl::modmenu::unregisterModule(kModuleId);
     pl::modmenu::unregisterModule(kSettingsModuleId);
   }
-}
+};
 
 } // namespace
 
