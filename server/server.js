@@ -47,10 +47,14 @@ function createGroupStore(storePath) {
     try { fs.chmodSync(storePath, 0o600); } catch {}
   }
 
-  function verifyOrCreate(groupName, password) {
+  function verifyOrCreate(groupName, password, action) {
     const key = groupName.toLowerCase();
     const record = records[key];
-    if (!record) {
+
+    if (action === "create") {
+      if (record) {
+        return { ok: false, code: "group-exists", created: false };
+      }
       const salt = crypto.randomBytes(16);
       const hash = crypto.scryptSync(password, salt, 32);
       records[key] = { displayName: groupName, salt: salt.toString("hex"), hash: hash.toString("hex") };
@@ -58,16 +62,20 @@ function createGroupStore(storePath) {
       return { ok: true, created: true };
     }
 
+    if (!record) {
+      return { ok: false, code: "group-not-found", created: false };
+    }
+
     try {
       const salt = Buffer.from(record.salt, "hex");
       const expected = Buffer.from(record.hash, "hex");
       const actual = crypto.scryptSync(password, salt, 32);
       if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-        return { ok: false, created: false };
+        return { ok: false, code: "wrong-password", created: false };
       }
       return { ok: true, created: false };
     } catch {
-      return { ok: false, created: false };
+      return { ok: false, code: "wrong-password", created: false };
     }
   }
 
@@ -152,8 +160,17 @@ function createVoiceServer(options = {}) {
       return reject(client, "invalid-join", "Check the group name, nickname, and password (8-128 characters).");
     }
 
-    const auth = groupStore.verifyOrCreate(groupName, password);
-    if (!auth.ok) return reject(client, "wrong-password", "That group password is incorrect.");
+    const action = payload.action === "create" ? "create" : "join";
+    const auth = groupStore.verifyOrCreate(groupName, password, action);
+    if (!auth.ok) {
+      const messages = {
+        "group-exists": "That group name already exists. Use Join Group instead.",
+        "group-not-found": "That group does not exist yet. Use Create Group first.",
+        "wrong-password": "That group password is incorrect."
+      };
+      return reject(client, auth.code || "group-join-failed",
+        messages[auth.code] || "Could not open that group.");
+    }
 
     const keyName = groupName.toLowerCase();
     let room = rooms.get(keyName);
@@ -178,7 +195,8 @@ function createVoiceServer(options = {}) {
       group: room.name,
       members,
       count: members.length,
-      maxUsers: MAX_USERS
+      maxUsers: MAX_USERS,
+      created: auth.created
     });
     broadcastMembers(room);
   }
