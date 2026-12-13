@@ -83,7 +83,9 @@ set(VOICE_PACKAGE_VERSION "0.3.2-beta.1")
 set(PACKAGE_ROOT "${CMAKE_BINARY_DIR}/package")
 set(LEVIPACK_STAGE "${PACKAGE_ROOT}/levipack/${VOICE_PACKAGE_ID}")
 set(MCMOD_STAGE "${PACKAGE_ROOT}/mcmod")
-file(MAKE_DIRECTORY "${PACKAGE_ROOT}")
+# add_custom_command() enters its working directory before executing any commands.
+# Create both archive working directories at configure time.
+file(MAKE_DIRECTORY "${PACKAGE_ROOT}/levipack" "${MCMOD_STAGE}")
 set(VOICE_LEVIPACK "${CMAKE_BINARY_DIR}/LeviVoiceChat.levipack")
 set(VOICE_MCMOD "${CMAKE_BINARY_DIR}/LeviVoiceChat.mcmod")
 
