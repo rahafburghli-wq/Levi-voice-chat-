@@ -1,83 +1,109 @@
 # Android LeviPack port design
 
-## Goal and constraints
+## Goal and scope
 
-Build a native Android LeviLauncher mod for Bedrock 1.26.70, ARM64 only, distributed as one `.levipack`. The mod must own the complete client-side voice path: microphone input, Opus encoding, Mumble-compatible networking, decoding, playback, and Minecraft positional data.
+Build a native Android LeviLauncher mod for Minecraft Bedrock 1.26.70, ARM64 only, distributed as one `.levipack`.
 
-Do not ship the Windows helper, a Windows DLL, a LeviLamina package, a resource pack pretending to implement voice, or a non-functional placeholder release.
+The feature is **password-protected group voice chat**, not proximity chat. Every room has a maximum of 10 connected members, enforced by the voice server.
 
-## What the Flarial source actually provides
+Out of scope:
+- Proximity audio or 3D spatial attenuation.
+- Minecraft player-position or view-angle hooks.
+- Windows or LeviLamina builds.
+- A resource-pack-only implementation.
 
-The Flarial reference has two distinct pieces:
+## Group model
 
-1. `flarialmc/dll-oss` contains the Bedrock-side Mumble Link module. Its implementation reads the local player's position, yaw/pitch, name, and a context string, then sends those values to a local helper over TCP port 5080.
-2. `flarialmc/mumble` contains the Windows helper. It listens on localhost:5080 and writes the values into the Windows `MumbleLink` shared-memory mapping for Mumble's Link plugin.
+Use a Mumble-compatible server. Each group maps to one server channel/room. A group has:
+- Server address and port.
+- Room/channel name.
+- Group password represented by a channel access token.
+- A server-enforced channel maximum of 10 users.
 
-The helper uses Windows-only APIs such as Winsock, `OpenFileMappingW`, and `MapViewOfFile`. That transport and shared-memory bridge cannot be used on Android. The Flarial code also does not implement microphone capture or voice transport; Mumble provides those.
+The client connects to the selected server, supplies the group access token during authentication, resolves the target room from the server's channel state, and joins that room. Every member uses the same server and room.
 
-The Android port therefore needs to retain the positional-data concept, not copy the Windows implementation verbatim.
+### Why the 10-member cap must be server-side
+
+A limit stored only in a client can be bypassed by a modified client. Mumble servers expose a channel `max_users` value and enforce channel capacity during entry. Every room must be configured with `max_users = 10`; the client should also show the limit and handle a full-room rejection cleanly. Do not claim a hard 10-member cap when the server has not set it.
+
+### Group password semantics
+
+Mumble's interoperable mechanism for protected channel access is an access token sent in the Authenticate message. The server's channel ACLs must be configured so that possession of the group's token grants entry to that room. The client must not pretend that an arbitrary string becomes a server password automatically. A server administrator must provision the channel, its token/ACL, and its 10-user maximum.
+
+## Flarial source assessment
+
+Flarial's public Mumble Link code provides the idea of connecting Minecraft to a Mumble voice session, but its current positional bridge is Windows-specific:
+- `flarialmc/dll-oss` reads Bedrock player position, rotation, player name, and a context string.
+- `flarialmc/mumble` runs a Windows helper that writes these values into Mumble's Windows shared-memory Link plugin.
+
+The helper uses Winsock and Windows shared-memory APIs. None of this is needed for group-only rooms, so the Android mod should not port the position-sharing code.
+
+Flarial's module also does not implement microphone capture or the actual Mumble voice session. Those parts require an Android audio pipeline and Mumble-compatible protocol implementation.
 
 ## Proposed Android architecture
 
 ### 1. LeviLauncher native module
 
 - Build an ARM64 `preload-native` module using the LeviLauncher Android preloader.
-- Use the native lifecycle and Mod Menu APIs for enable/disable, persistent settings, and in-game controls.
+- Use the native lifecycle and Mod Menu APIs for module controls and persistent settings.
 - Target Bedrock 1.26.70 in the manifest.
-- Keep all runtime code in the packaged native library; do not assume the .levipack can add Java/Kotlin classes to LeviLauncher's APK.
+- Package the native library and configuration in a single `.levipack`.
 
 ### 2. Android audio engine
 
-- Capture mono PCM at 48 kHz from the Android microphone with the platform audio APIs.
+- Request microphone permission only when voice is enabled/connected.
+- Capture mono PCM at 48 kHz.
 - Encode/decode voice with Opus.
 - Play received audio through Android's low-latency output path.
-- Add a jitter buffer, packet-loss concealment, echo handling where available, and safe audio-thread shutdown.
-- Respect the microphone permission and Android audio-focus/lifecycle behaviour. Never open the microphone until the user enables voice chat.
+- Use a jitter buffer and packet-loss concealment.
+- Handle audio focus, device changes, mute, push-to-talk, and safe shutdown.
+- Stop and release microphone resources when disconnecting, disabling the mod, or leaving the game.
 
-### 3. Mumble-compatible session and transport
+### 3. Mumble-compatible group session
 
-- Implement Mumble TCP/TLS control messages and authentication.
-- Implement UDP voice framing and OCB2-AES128 packet protection, with TCP tunnelling fallback.
-- Use the Mumble protobuf definitions and Opus voice format.
-- Validate server certificates and handle disconnect/reconnect states.
-- Do not invent a proprietary server protocol and call it Mumble-compatible.
+- TLS control connection and Mumble authentication.
+- Send the selected group password as an access token.
+- Parse server channel/user state and identify the selected room.
+- Join the room through the Mumble control protocol.
+- Send and receive Opus voice packets with Mumble-compatible encryption and UDP transport.
+- Support TCP tunnelling fallback when UDP voice is unavailable.
+- Handle server certificate validation, disconnects, reconnects, and full-room errors.
 
-The official `mumble-voip/libmumble` project provides useful C++ primitives for connection, UDP/TCP transport, cryptography, and Opus. It is not by itself a complete drop-in voice client; session state, Mumble messages, and the Android audio pipeline still need to be integrated.
+The official `mumble-voip/libmumble` project provides C++ building blocks for connections, TCP/UDP transport, cryptography, and Opus. It is a low-level library, not a finished mobile voice client. Protocol session state, audio routing, and the LeviLauncher integration still need implementation and testing.
 
-### 4. Minecraft positional bridge
+### 4. Group limits and UI
 
-- Obtain the local player's world position and view orientation through a verified Android/Bedrock hook for the target game version.
-- Build a stable context identifier from the current multiplayer server/session so users in different worlds do not hear each other positionally.
-- Publish position, orientation, identity, and context to the Mumble client at a modest update rate.
-- Convert Bedrock's coordinates/orientation into Mumble's coordinate convention and test with two clients in the same world.
-- If no safe 1.26.70 position hook is available, keep voice chat functional without positional effects and mark proximity mode unavailable; do not guess offsets or crash the game.
+The in-game UI should expose server address/port, nickname, group name, group password/access token, connect/leave, mute, and push-to-talk. It should show connection state, current room, member count, and a maximum of 10.
+
+The authoritative full-room decision must come from the server. If the server does not report or enforce a maximum, the mod must not imply the room is capped.
 
 ## Upstream references
 
 - Flarial Bedrock module: https://github.com/flarialmc/dll-oss
-- Flarial Mumble Link helper and setup: https://github.com/flarialmc/mumble
-- Mumble positional audio data and context: https://www.mumble.info/documentation/user/positional-audio/
-- Mumble native Link integration: https://www.mumble.info/documentation/developer/positional-audio/link-plugin/
-- Official C++ library: https://github.com/mumble-voip/libmumble
-- Android Mumble client reference (Kotlin application, not a LeviPack library): https://github.com/Womsxd/mumdroid
+- Flarial Mumble Link helper: https://github.com/flarialmc/mumble
+- Official Mumble C++ library: https://github.com/mumble-voip/libmumble
+- Android Mumble client reference: https://github.com/Womsxd/mumdroid
 - LeviLauncher Android native-mod example: https://github.com/LiteLDev/LeviLauncher-Android/tree/main/examples/full-cpp-mod
+- Mumble protocol: https://www.mumble.info/documentation/
 
 ## Milestones
 
-1. **Build scaffold:** native ARM64 LeviPack, version-gated manifest, CI build, package validation.
-2. **Audio proof:** microphone capture, Opus loopback, speaker playback, mute and push-to-talk.
-3. **Network proof:** connect to a test Mumble server, authenticate, send and receive voice, UDP/TCP fallback.
-4. **Minecraft bridge:** verified Bedrock 1.26.70 position/orientation source and matching context.
-5. **Integration test:** two Android clients in the same Bedrock server, proximity volume/direction, reconnect, permission denial, and background/resume cases.
-6. **Release:** publish only after the actual ARM64 package is inspected and the end-to-end voice test passes.
+1. **Native package scaffold:** ARM64 LeviPack, version-gated manifest, CI build, and package validation.
+2. **Audio proof:** microphone capture, Opus loopback, speaker playback, mute, and push-to-talk.
+3. **Server proof:** connect and authenticate to a test Mumble server; join a token-protected channel; send and receive voice.
+4. **Room-capacity proof:** configure a test channel with max users 10; verify the 11th member is rejected by the server.
+5. **LeviLauncher integration:** in-game configuration and lifecycle-safe connect/leave controls.
+6. **Release:** publish only after end-to-end testing with multiple Android clients.
 
 ## Release gate
 
-A successful CMake build or a valid ZIP archive is not proof of working voice chat. A release must pass all of these:
-
+A successful CMake build or valid ZIP archive is not proof of working voice chat. A release must pass:
 - ARM64 ELF and LeviPack structure validation.
 - Import/enable/disable test in LeviLauncher.
 - Microphone permission and mute/push-to-talk tests.
-- Two-client voice test against a real Mumble-compatible server.
-- Positional direction and distance test in the same Bedrock world.
-- No crash on world leave, server disconnect, app pause/resume, or mod disable.
+- Two-way voice test with multiple Android clients on a Mumble-compatible server.
+- Correct access-token handling for protected rooms.
+- Server-enforced ten-member limit, including rejection of an eleventh connection.
+- No crash on world leave, disconnect, app pause/resume, or mod disable.
+
+Do not publish a non-functional placeholder as a voice-chat release.
