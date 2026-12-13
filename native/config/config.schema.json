@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Levi Voice Chat",
+  "description": "Android group voice chat settings.",
+  "type": "object",
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "serverHost": { "type": "string", "title": "Voice server host" },
+    "serverPort": { "type": "string", "title": "Voice server port", "default": "443" },
+    "certificateSha256": { "type": "string", "title": "TLS certificate SHA-256" },
+    "nickname": { "type": "string", "title": "Nickname", "default": "Player" },
+    "groupName": { "type": "string", "title": "Group name" }
+  },
+  "required": ["version", "serverHost", "serverPort", "certificateSha256", "nickname", "groupName"],
+  "additionalProperties": false
+}
