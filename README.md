@@ -2,46 +2,42 @@
 
 **Password-protected group voice chat for Minecraft Bedrock on LeviLauncher Android.**
 
-Levi Voice Chat is planned as one native ARM64 `.levipack`. It connects players to voice rooms hosted on a Mumble-compatible server. It is not a resource pack, a Windows mod, or a LeviLamina mod.
+A native Android ARM64 LeviPack for Bedrock `1.26.70`. Players join named, password-protected voice groups. Everyone in a group can hear one another; there is **no proximity audio** and no Minecraft position tracking.
 
-## Group system
+## Features in the source
 
-- Players join a named voice group.
-- Each group is protected by a group password/access token.
-- Each group is limited to **10 connected members**.
-- Groups use normal room audio: everyone in the same room can hear each other.
-- No proximity audio, player-position tracking, or distance-based attenuation.
+- Android microphone capture and speaker playback using AAudio.
+- Opus voice encoding/decoding at 48 kHz mono with 20 ms frames.
+- Hold-to-talk and mute controls in LeviLauncher's Mod Menu / HUD buttons.
+- TLS WebSocket transport with a pinned SHA-256 server-certificate fingerprint.
+- Group passwords stored by the server as salted scrypt hashes.
+- A server-enforced maximum of **10 connected members per group**.
+- Server integration tests for password checks, voice packet relay, and rejection of the 11th member.
 
-**How the 10-person limit works:** the voice server must enforce a maximum of 10 users on each room/channel. The mod will display the room limit and handle the join flow, but a client-only setting cannot stop a modified client from connecting as an eleventh member. Server-side room limits are mandatory.
-
-## Target
+## Target and package
 
 - Minecraft Bedrock 1.26.70
 - LeviLauncher for Android
-- ARM64 (`arm64-v8a`)
-- One `.levipack` package
+- ARM64 (arm64-v8a)
+- One `.levipack`
+- No Windows, LeviLamina, or `.mcpack` build
 
-No Windows, LeviLamina, or `.mcpack` build is planned.
+## A relay server is required
 
-## Current development status
+The LeviPack is the Android client. It does not host an internet voice server inside Minecraft. A separately hosted Levi Voice Chat relay is required and must be reachable over TLS by all group members.
 
-The repository contains the Android port design and the group-chat specification. The working Android audio/network client and a tested `.levipack` release have **not** been completed yet. Do not treat the documentation or a build scaffold as a functional voice-chat release.
+See [Server Setup](server/README.md) for deployment and [Android Mod Setup](native/README.md) for the in-game settings. There is no public default server address; a group admin must host one.
 
-## Server requirement
+The first person to join a new group name reserves that name with the chosen password. Other players must enter the same group name and password. The relay—not the client—enforces the 10-user maximum.
 
-A Mumble-compatible server is required. Each group must be configured as a separate room/channel with its own access token and a server-side maximum of 10 users. All members of a group connect to the same server and join the same room. The group password is used as the room access token; the server controls whether it grants access.
+## Releases and testing status
 
-See [Group Rooms and Server Setup](docs/GROUP_ROOMS.md) for the exact model and security requirements, and [Android Port Design](docs/ANDROID_PORT_DESIGN.md) for implementation details.
+GitHub Actions builds the Android ARM64 `.levipack`, validates the package structure and ELF architecture, and runs relay integration tests. Successful pushes to `main` publish a rolling development release at [GitHub Releases](https://github.com/rahafburghli-wq/Levi-voice-chat-/releases).
 
-## Planned in-game controls
+A successful CI build is not the same as a real-device test. The first release remains a development build until microphone permission, LeviLauncher import, and two-way voice have been confirmed on Android devices.
 
-- Server address and port
-- Player nickname
-- Group name
-- Group password/access token
-- Connect / leave group
-- Mute / unmute
-- Push-to-talk
-- Connection and room member status
+## Project structure
 
-Microphone access must only be requested/used after the player chooses to connect or enable voice chat.
+- `native/` — LeviLauncher preload-native module and Android audio/network client.
+- `server/` — TLS WebSocket room relay and integration tests.
+- `docs/` — design notes and group behavior.
