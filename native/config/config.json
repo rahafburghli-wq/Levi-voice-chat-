@@ -1,8 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "serverHost": "",
   "serverPort": "443",
   "certificateSha256": "",
   "nickname": "Player",
-  "groupName": ""
+  "createGroupName": "",
+  "joinGroupName": "",
+  "menuAppearance": "comfortable"
 }
