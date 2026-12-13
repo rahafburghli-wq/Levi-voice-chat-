@@ -986,36 +986,23 @@ private:
         {
           {"id", "create"},
           {"title", "Create Group"},
-          {"description", "Make a new password-protected room."}
+          {"description", "Create a new password-protected voice room."}
         },
         {
           {"id", "join"},
           {"title", "Join Group"},
-          {"description", "Connect to a group that already exists."}
+          {"description", "Join a voice room that already exists."}
+        },
+        {
+          {"id", "connection"},
+          {"title", "Server"},
+          {"description", "Configure the shared relay connection and leave the current group."}
         }
       })},
       {"nodes", json::array()}
     };
 
-    auto addConnectionFields = [&](const std::string &category,
-                                   const std::string &prefix) {
-      schema["nodes"].push_back(sectionNode(prefix + "_connection", category,
-          "Connection", "Use the same relay details as the other people in your group."));
-      schema["nodes"].push_back(textNode(prefix + "_host", "serverHost", category,
-          "Connection", "Voice server", "Relay hostname only, without https://.",
-          "voice.example.com", config.serverHost, 253));
-      schema["nodes"].push_back(textNode(prefix + "_port", "serverPort", category,
-          "Connection", "Server port", "TLS WebSocket port. Usually 443.",
-          "443", config.serverPort, 5));
-      schema["nodes"].push_back(textNode(prefix + "_fingerprint", "certificateSha256", category,
-          "Connection", "TLS certificate SHA-256", "Paste the 64-character fingerprint from your relay admin.",
-          "64 hexadecimal characters", config.certificateSha256, 64));
-      schema["nodes"].push_back(textNode(prefix + "_nickname", "nickname", category,
-          "Connection", "Your nickname", "This is the name shown to other group members.",
-          "Player", config.nickname, 24));
-    };
-
-    addConnectionFields("create", "create");
+    // Create Group contains only the fields and action needed to create a room.
     schema["nodes"].push_back(sectionNode("create_group_details", "create",
         "New group", "Choose a unique room name and a strong password."));
     schema["nodes"].push_back(textNode("create_group_name", "createGroupName", "create",
@@ -1026,10 +1013,8 @@ private:
         "Create a strong password", mCreatePassword, 128));
     schema["nodes"].push_back(buttonNode("create_action", "createNow", "create",
         "Create Group & Connect", "Reserve the group name and join your new room.", "create"));
-    schema["nodes"].push_back(buttonNode("create_leave", "leaveGroup", "create",
-        "Leave Voice Group", "Disconnect from your current group.", "leave"));
 
-    addConnectionFields("join", "join");
+    // Join Group contains only the fields and action needed to join a room.
     schema["nodes"].push_back(sectionNode("join_group_details", "join",
         "Join an existing group", "Enter the exact group name and its password."));
     schema["nodes"].push_back(textNode("join_group_name", "joinGroupName", "join",
@@ -1040,7 +1025,23 @@ private:
         "Enter group password", mJoinPassword, 128));
     schema["nodes"].push_back(buttonNode("join_action", "joinNow", "join",
         "Join Group", "Connect to this password-protected group.", "join"));
-    schema["nodes"].push_back(buttonNode("join_leave", "leaveGroup", "join",
+
+    // Shared server details appear once, and disconnect is not duplicated on both tabs.
+    schema["nodes"].push_back(sectionNode("server_connection", "connection",
+        "Relay connection", "Use the same relay details as the other people in your group."));
+    schema["nodes"].push_back(textNode("server_host", "serverHost", "connection",
+        "Relay connection", "Voice server", "Relay hostname only, without https://.",
+        "voice.example.com", config.serverHost, 253));
+    schema["nodes"].push_back(textNode("server_port", "serverPort", "connection",
+        "Relay connection", "Server port", "TLS WebSocket port. Usually 443.",
+        "443", config.serverPort, 5));
+    schema["nodes"].push_back(textNode("server_fingerprint", "certificateSha256", "connection",
+        "Relay connection", "TLS certificate SHA-256", "Paste the 64-character fingerprint from your relay admin.",
+        "64 hexadecimal characters", config.certificateSha256, 64));
+    schema["nodes"].push_back(textNode("server_nickname", "nickname", "connection",
+        "Relay connection", "Your nickname", "This is the name shown to other group members.",
+        "Player", config.nickname, 24));
+    schema["nodes"].push_back(buttonNode("connection_leave", "leaveGroup", "connection",
         "Leave Voice Group", "Disconnect from your current group.", "leave"));
     return schema;
   }
