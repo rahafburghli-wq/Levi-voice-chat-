@@ -1,0 +1,150 @@
+name: Build Levi Voice Chat Android ARM64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/**"
+      - "server/**"
+      - ".github/workflows/build-android.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - "server/**"
+      - ".github/workflows/build-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
+jobs:
+  verify-server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install relay dependencies
+        run: npm install --no-audit --no-fund
+      - name: Run relay integration tests
+        run: npm test
+
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;${ANDROID_NDK_VERSION}"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure ARM64 native mod
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native -B build-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build native mod and .levipack
+        run: cmake --build build-arm64 --target levi_package --parallel 2
+
+      - name: Verify ARM64 library and package contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build-arm64/package/levi_voice_chat/liblevi_voice_chat.so"
+          PACK="build-arm64/levi-voice-chat-0.1.0-arm64-v8a.levipack"
+          test -s "$SO"
+          test -s "$PACK"
+          readelf -h "$SO" | tee /tmp/voice-elf.txt
+          grep -q "Class:.*ELF64" /tmp/voice-elf.txt
+          grep -q "Machine:.*AArch64" /tmp/voice-elf.txt
+          readelf -Ws "$SO" > /tmp/voice-symbols.txt
+          grep -q "PLGetModRegistration" /tmp/voice-symbols.txt
+          unzip -t "$PACK"
+          python - "$PACK" <<'PY'
+          import json, sys, zipfile
+          path = sys.argv[1]
+          expected = {
+              "levi_voice_chat/manifest.json",
+              "levi_voice_chat/liblevi_voice_chat.so",
+              "levi_voice_chat/config/config.json",
+              "levi_voice_chat/config/config.schema.json",
+          }
+          with zipfile.ZipFile(path) as archive:
+              names = {name for name in archive.namelist() if not name.endswith("/")}
+              assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
+              manifest = json.loads(archive.read("levi_voice_chat/manifest.json"))
+              assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Levi Voice Chat"
+              assert manifest["entry"] == "liblevi_voice_chat.so"
+              assert manifest["version"] == "0.1.0"
+              assert manifest["minecraft_versions"] == ["1.26.70*"]
+          PY
+
+      - name: Upload .levipack build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Levi-Voice-Chat-0.1.0-Android-ARM64
+          path: build-arm64/levi-voice-chat-0.1.0-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish rolling Android development release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-dev
+          name: Levi Voice Chat Android (Development)
+          target_commitish: main
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          generate_release_notes: true
+          body: |
+            Android ARM64 LeviPack for Minecraft Bedrock 1.26.70 / LeviLauncher.
+
+            Features in this development build:
+            - Password-protected group rooms
+            - Opus mono voice at 48 kHz / 20 ms frames
+            - Push-to-talk and mute controls
+            - TLS WebSocket with SHA-256 certificate pinning
+            - Server-enforced limit of 10 members per group
+            - No proximity audio or player-position tracking
+
+            A separately hosted Levi Voice Chat relay server is required. See the server README and native mod README for setup details.
+
+            This is a development release. It has passed CI build checks only; it has not yet been verified on a physical Android device.
+          files: build-arm64/levi-voice-chat-0.1.0-arm64-v8a.levipack
