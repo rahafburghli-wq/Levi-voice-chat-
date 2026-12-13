@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build-arm64/package/levi_voice_chat/liblevi_voice_chat.so"
-          PACK="build-arm64/levi-voice-chat-0.2.0-arm64-v8a.levipack"
+          PACK="build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/voice-elf.txt
@@ -110,17 +110,32 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Levi Voice Chat"
               assert manifest["entry"] == "liblevi_voice_chat.so"
-              assert manifest["version"] == "0.2.0"
+              assert manifest["version"] == "0.2.1"
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
       - name: Upload .levipack build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Levi-Voice-Chat-0.2.0-Android-ARM64
-          path: build-arm64/levi-voice-chat-0.2.0-arm64-v8a.levipack
+          name: Levi-Voice-Chat-0.2.1-Android-ARM64
+          path: build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 30
+
+      - name: Remove stale LeviPack assets from rolling release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view android-dev >/dev/null 2>&1; then
+            mapfile -t ASSETS < <(gh release view android-dev --json assets --jq '.assets[].name')
+            for asset in "${ASSETS[@]}"; do
+              [[ -z "$asset" ]] && continue
+              gh release delete-asset android-dev "$asset" --yes
+            done
+          fi
 
       - name: Publish rolling Android development release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -149,4 +164,4 @@ jobs:
             A separately hosted Levi Voice Chat relay server is required. See the server README and native mod README for setup details.
 
             This is a development release. It has passed CI build checks only; it has not yet been verified on a physical Android device.
-          files: build-arm64/levi-voice-chat-0.2.0-arm64-v8a.levipack
+          files: build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack
