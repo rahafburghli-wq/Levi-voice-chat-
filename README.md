@@ -1,4 +1,4 @@
-# Levi Voice Chat 0.2.0
+# Levi Voice Chat 0.2.1
 
 **Password-protected group voice chat for Minecraft Bedrock on LeviLauncher Android.**
 
@@ -10,12 +10,13 @@ The client now has two separate Mod Menu modules:
 
 ### Voice Chat Groups
 
-This is the actual group menu, with two horizontal tabs:
+This is the actual group menu, with three purpose-specific tabs:
 
-- **Create Group** — enter relay details, nickname, a new group name, and a password, then choose **Create Group & Connect**. The server refuses to create a name that already exists.
-- **Join Group** — enter the same relay details, existing group name, and its password, then choose **Join Group**. Joining does not silently create a missing group.
+- **Create Group** — enter a new group name and password, then choose **Create Group & Connect**. The server refuses to create a name that already exists.
+- **Join Group** — enter an existing group name and its password, then choose **Join Group**. Joining does not silently create a missing group.
+- **Server** — configure the shared relay hostname, port, TLS certificate fingerprint, and nickname. The single **Leave Voice Group** action is here.
 
-Group names are case-insensitive. Passwords are held in memory by the client and are not written to its settings file. The menu presents separate fields and action buttons for each tab.
+Group names are case-insensitive. Passwords are held in memory by the client and are not written to its settings file. Create and Join each show only their own form and action; shared server controls are not repeated.
 
 ### Voice Chat Settings
 
