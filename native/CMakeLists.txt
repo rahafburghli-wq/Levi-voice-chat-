@@ -79,7 +79,7 @@ target_compile_options(levi_voice_chat PRIVATE
   -fvisibility=hidden -fvisibility-inlines-hidden)
 
 set(VOICE_PACKAGE_ID "levi_voice_chat")
-set(VOICE_PACKAGE_VERSION "0.1.0")
+set(VOICE_PACKAGE_VERSION "0.2.0")
 set(PACKAGE_STAGE "${CMAKE_BINARY_DIR}/package/${VOICE_PACKAGE_ID}")
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/package")
 set(VOICE_LEVIPACK "${CMAKE_BINARY_DIR}/levi-voice-chat-${VOICE_PACKAGE_VERSION}-arm64-v8a.levipack")
