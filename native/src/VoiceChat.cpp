@@ -918,7 +918,10 @@ public:
   }
 
   bool enable() {
-    mClient.setRosterChangedCallback([this]() { refreshGroupSchema(); });
+    mClient.setRosterChangedCallback([this]() {
+      refreshGroupSchema();
+      refreshRosterOverlay();
+    });
     const auto config = configSnapshot();
 
     const bool groupsRegistered =
@@ -968,12 +971,14 @@ public:
 
   bool disable() {
     mClient.stop();
+    setRosterVisible(false);
     unregisterUi();
     return true;
   }
 
   bool unload() {
     mClient.stop();
+    setRosterVisible(false);
     unregisterUi();
     std::lock_guard lock(mConfigMutex);
     mCreatePassword.clear();
@@ -990,6 +995,7 @@ private:
   std::string mJoinPassword;
   std::string mMicStatus = "Not checked";
   std::string mMenuAppearance = "comfortable";
+  std::atomic_bool mRosterVisible{false};
   VoiceClient mClient;
 
   levivoice::VoiceChatConfig configSnapshot() {
@@ -1231,9 +1237,9 @@ private:
           .sizeScale(1.35f, scale).onEvent(onButtonEvent).registerButton();
 
     const bool membersRegistered = muteRegistered &&
-        pl::modmenu::ButtonBuilder(kMembersButton, "Open Group Chat and Members")
+        pl::modmenu::ButtonBuilder(kMembersButton, "Show or Hide Group Members")
           .moduleId(kModuleId).modId(getSelf().getId()).label("GROUP")
-          .behavior(pl::modmenu::ButtonBehavior::Click)
+          .behavior(pl::modmenu::ButtonBehavior::Toggle)
           .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
           .styleColors(normal, mutedActive, border).textColor(text).activeTextColor(text)
           .svgIcon(groupIcon, false).sizeScale(1.35f, scale)
@@ -1251,7 +1257,11 @@ private:
   }
 
   static void onModuleToggle(std::string_view id, bool enabled) {
-    if (id == kModuleId && !enabled) instance().mClient.stop();
+    if (id == kModuleId && !enabled) {
+      auto &self = instance();
+      self.mClient.stop();
+      self.setRosterVisible(false);
+    }
   }
 
   static void onGroupConfigChanged(std::string_view id, std::string_view key,
@@ -1381,14 +1391,159 @@ private:
 
   void handleButtonEvent(std::string_view id, pl::modmenu::ButtonEvent event,
                          float value) {
-    if ((id == kOpenMenuButton || id == kMembersButton) &&
-        event == pl::modmenu::ButtonEvent::Click) {
-      pl::modmenu::requestOpenMenu();
+    if (id == kMembersButton && event == pl::modmenu::ButtonEvent::StateChanged) {
+      setRosterVisible(value > 0.5f);
     } else if (id == kMuteButton && event == pl::modmenu::ButtonEvent::StateChanged) {
       const bool muted = value > 0.5f;
       mClient.setMuted(muted);
       logInfo("Microphone %s.", muted ? "muted" : "unmuted");
     }
+  }
+
+  void setRosterVisible(bool visible) {
+    mRosterVisible.store(visible);
+    if (visible) {
+      refreshRosterOverlay();
+    } else {
+      std::vector<pl::modmenu::DrawCommand> empty;
+      pl::modmenu::submitDrawCommands(kModuleId, empty);
+    }
+  }
+
+  void refreshRosterOverlay() {
+    if (!mRosterVisible.load() || mSelf.isUnloaded()) return;
+
+    const auto surface = pl::modmenu::getHudSurfaceSize();
+    if (surface.width <= 0.0f || surface.height <= 0.0f) return;
+
+    const auto members = mClient.membersSnapshot();
+    const float screenWidth = surface.width;
+    const float screenHeight = surface.height;
+    const float panelWidth = std::max(240.0f, std::min(660.0f, screenWidth - 32.0f));
+    const float availableRowsHeight = std::max(36.0f, screenHeight * 0.78f - 130.0f);
+
+    std::size_t visibleCount = 0;
+    float rowHeight = 44.0f;
+    if (!members.empty()) {
+      const std::size_t maxRows = std::max<std::size_t>(
+          1, static_cast<std::size_t>(availableRowsHeight / 36.0f));
+      visibleCount = std::min(members.size(), maxRows);
+      rowHeight = std::min(48.0f, availableRowsHeight /
+          static_cast<float>(std::max<std::size_t>(1, visibleCount)));
+    }
+
+    const float headerHeight = 76.0f;
+    const float footerHeight = 54.0f;
+    const float listHeight = members.empty()
+        ? 82.0f
+        : rowHeight * static_cast<float>(visibleCount);
+    const float panelHeight = headerHeight + listHeight + footerHeight;
+    const float panelX = -20000.0f - panelWidth * 0.5f;
+    const float panelY = -20000.0f - panelHeight * 0.5f;
+
+    std::vector<pl::modmenu::DrawCommand> commands;
+    commands.reserve(16 + visibleCount * 4);
+
+    auto addRect = [&](pl::modmenu::DrawCommandType type, float x, float y,
+                       float width, float height, std::uint32_t color,
+                       float radius = 0.0f) {
+      pl::modmenu::DrawCommand command{};
+      command.type = type;
+      command.x = x;
+      command.y = y;
+      command.w = width;
+      command.h = height;
+      command.x3 = radius;
+      command.color = color;
+      commands.push_back(std::move(command));
+    };
+    auto addText = [&](float x, float y, float size, std::uint32_t color,
+                       std::string value, float width = 0.0f,
+                       float height = 0.0f) {
+      pl::modmenu::DrawCommand command{};
+      command.type = pl::modmenu::DrawCommandType::Text;
+      command.x = x;
+      command.y = y;
+      command.w = width;
+      command.h = height;
+      command.size = size;
+      command.color = color;
+      command.text = std::move(value);
+      commands.push_back(std::move(command));
+    };
+
+    // Dim the game slightly, then draw a centered, native HUD panel.
+    addRect(pl::modmenu::DrawCommandType::RectFilled, 0.0f, 0.0f,
+        screenWidth, screenHeight, 0x66000000);
+    addRect(pl::modmenu::DrawCommandType::RectFilled, panelX, panelY,
+        panelWidth, panelHeight, 0xF1111821, 16.0f);
+    addRect(pl::modmenu::DrawCommandType::Rect, panelX, panelY,
+        panelWidth, panelHeight, 0xFF4A956C, 16.0f);
+    addRect(pl::modmenu::DrawCommandType::RectFilled, panelX + 2.0f,
+        panelY + 2.0f, panelWidth - 4.0f, 5.0f, 0xFF35D477, 3.0f);
+    addRect(pl::modmenu::DrawCommandType::RectFilled, panelX + 2.0f,
+        panelY + 8.0f, panelWidth - 4.0f, headerHeight - 8.0f,
+        0xFF172B23, 12.0f);
+
+    addText(panelX + 24.0f, panelY + 39.0f, 27.0f,
+        0xFFF4F7F5, "GROUP MEMBERS");
+    addText(panelX + panelWidth - 24.0f, panelY + 39.0f, 18.0f,
+        0xFF9CE7B7,
+        std::to_string(members.size()) + "/10 ONLINE", -1.0f);
+
+    addRect(pl::modmenu::DrawCommandType::RectFilled,
+        panelX + 18.0f, panelY + headerHeight - 2.0f,
+        panelWidth - 36.0f, 2.0f, 0xFF31533F);
+
+    if (members.empty()) {
+      addText(panelX + 26.0f, panelY + headerHeight + 40.0f, 22.0f,
+          0xFFE7EBEF, "You're not connected to a voice group.");
+      addText(panelX + 26.0f, panelY + headerHeight + 66.0f, 17.0f,
+          0xFF9CA8B5, "Create a group or join one to see its members.");
+    } else {
+      for (std::size_t index = 0; index < visibleCount; ++index) {
+        const auto &member = members[index];
+        const float rowY = panelY + headerHeight +
+            static_cast<float>(index) * rowHeight;
+        const std::uint32_t rowColor = (index % 2 == 0)
+            ? 0xFF1A2430 : 0xFF202B37;
+        const std::uint32_t statusColor = member.muted
+            ? 0xFFFF7777 : 0xFF55D98A;
+        const std::string nickname = member.nickname +
+            (member.nickname == configSnapshot().nickname ? "  (YOU)" : "");
+
+        addRect(pl::modmenu::DrawCommandType::RectFilled,
+            panelX + 16.0f, rowY + 3.0f, panelWidth - 32.0f,
+            rowHeight - 6.0f, rowColor, 7.0f);
+
+        pl::modmenu::DrawCommand dot{};
+        dot.type = pl::modmenu::DrawCommandType::CircleFilled;
+        dot.x = panelX + 36.0f;
+        dot.y = rowY + rowHeight * 0.5f;
+        dot.size = 7.0f;
+        dot.color = statusColor;
+        commands.push_back(std::move(dot));
+
+        addText(panelX + 56.0f, rowY + rowHeight * 0.64f,
+            21.0f, 0xFFF1F4F7, nickname);
+        addText(panelX + panelWidth - 30.0f, rowY + rowHeight * 0.64f,
+            17.0f, statusColor, member.muted ? "MUTED" : "UNMUTED", -1.0f);
+      }
+    }
+
+    const float footerY = panelY + headerHeight + listHeight;
+    addRect(pl::modmenu::DrawCommandType::Line,
+        panelX + 18.0f, footerY, panelWidth - 36.0f, 0.0f,
+        0xFF354454, 0.0f);
+    std::string footer = "Tap GROUP again to close";
+    if (members.size() > visibleCount) {
+      footer = "+" + std::to_string(members.size() - visibleCount) +
+          " more members  |  Tap GROUP again to close";
+    }
+    addText(panelX + panelWidth * 0.5f, panelY + panelHeight - 17.0f,
+        16.0f, 0xFFA9B7C4, std::move(footer), panelWidth - 32.0f, 28.0f);
+
+    pl::modmenu::submitDrawCommands(kModuleId, commands);
   }
 
   void refreshGroupSchema() {

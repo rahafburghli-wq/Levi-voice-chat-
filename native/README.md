@@ -13,8 +13,8 @@ Deploy a relay server using the server README. You need its hostname, TLS port, 
 ## 2. Open the group menu
 
 1. Import the Android .levipack and enable **Voice Chat Groups**.
-2. Tap the **GROUP** touchscreen HUD button to open the group menu.
-3. The **Group Members** tab opens first and shows each connected member's nickname and microphone status. The other tabs are **Create Group**, **Join Group**, and **Server**.
+2. Tap the **GROUP** touchscreen HUD button while in a world.
+3. An in-game panel appears over Minecraft showing every connected member's nickname and microphone status. Tap **GROUP** again to close the panel. This does not open LeviLauncher's Mod Menu.
 
 ### Create Group tab
 
@@ -33,8 +33,8 @@ Enter the relay hostname, TLS port, certificate SHA-256 fingerprint, and your ni
 - Tap **MUTE** once to mute. The button stays toggled while muted.
 - Tap **MUTE** again to unmute. While unmuted, your microphone sends live audio to the group.
 - Press the configured keyboard key to toggle the same mute state. The default is **M**; change it under **Voice Chat Settings → Controls**.
-- Tap **GROUP** to see all connected nicknames and whether each member is muted or unmuted.
-- To disconnect, open **GROUP → Server → Leave Voice Group**.
+- Tap **GROUP** to show the in-game roster; tap it again to close.
+- To disconnect, open the launcher Mod Menu's **Voice Chat Groups → Server** tab and choose **Leave Voice Group**.
 
 ## 4. Voice Chat Settings
 

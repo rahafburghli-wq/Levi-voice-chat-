@@ -1,4 +1,4 @@
-# Levi Voice Chat 0.3.0
+# Levi Voice Chat 0.3.1
 
 **Password-protected group voice chat for Minecraft Bedrock on LeviLauncher Android.**
 
@@ -29,7 +29,7 @@ Group names, passwords, relay details, and join/create actions are not placed in
 
 Two in-game touchscreen buttons are available:
 - **MUTE** — a toggle. When active, your microphone is muted and no voice packets are sent. When inactive, your microphone is unmuted and voice is sent to the group. The configured keyboard shortcut operates this same toggle.
-- **GROUP** — opens the group menu directly on the live member list. It shows each member's selected nickname and whether their microphone is muted or unmuted.
+- **GROUP** — toggles an in-game roster overlay directly over Minecraft. It shows each connected member's nickname and whether their microphone is muted or unmuted. Tap GROUP again to close it; it does not open LeviLauncher's Mod Menu.
 
 You do not need to hold a push-to-talk button; when connected and unmuted, the microphone is live.
 
