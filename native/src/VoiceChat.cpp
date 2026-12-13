@@ -14,6 +14,7 @@
 #include <opus.h>
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
+#include <pl/ModMenuConfig.hpp>
 
 #include <algorithm>
 #include <array>
@@ -42,7 +43,8 @@ using namespace std::chrono_literals;
 
 constexpr char kLogTag[] = "LeviVoiceChat";
 constexpr char kModuleId[] = "levi_voice_chat.groups";
-constexpr char kConnectButton[] = "levi_voice_chat.connect";
+constexpr char kSettingsModuleId[] = "levi_voice_chat.settings";
+constexpr char kOpenMenuButton[] = "levi_voice_chat.open_menu";
 constexpr char kMuteButton[] = "levi_voice_chat.mute";
 constexpr char kPttButton[] = "levi_voice_chat.ptt";
 constexpr int kSampleRate = 48000;
@@ -68,6 +70,35 @@ void logError(const char *fmt, ...) {
   va_start(args, fmt);
   __android_log_vprint(ANDROID_LOG_ERROR, kLogTag, fmt, args);
   va_end(args);
+}
+
+bool microphonePermissionIsGranted() {
+  AAudioStreamBuilder *builder = nullptr;
+  const aaudio_result_t builderResult = AAudio_createStreamBuilder(&builder);
+  if (builderResult != AAUDIO_OK || builder == nullptr) {
+    logWarn("Could not create microphone permission check stream: %s",
+            AAudio_convertResultToText(builderResult));
+    return false;
+  }
+
+  AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
+  AAudioStreamBuilder_setSampleRate(builder, kSampleRate);
+  AAudioStreamBuilder_setChannelCount(builder, 1);
+  AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+  AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+
+  AAudioStream *stream = nullptr;
+  const aaudio_result_t result = AAudioStreamBuilder_openStream(builder, &stream);
+  AAudioStreamBuilder_delete(builder);
+  if (result != AAUDIO_OK || stream == nullptr) {
+    logWarn("Microphone permission check failed: %s", AAudio_convertResultToText(result));
+    if (stream) AAudioStream_close(stream);
+    return false;
+  }
+
+  // Opening and immediately closing the stream checks permission without recording.
+  AAudioStream_close(stream);
+  return true;
 }
 
 bool validHexFingerprint(std::string_view value) {
@@ -588,7 +619,7 @@ class VoiceClient {
 public:
   ~VoiceClient() { stop(); }
 
-  void start(ServerSettings settings, std::string password) {
+  void start(ServerSettings settings, std::string password, std::string action) {
     stop();
     if (password.size() < 8 || password.size() > 128) {
       logError("Group password must be between 8 and 128 characters.");
@@ -603,9 +634,14 @@ public:
     mStop = false;
     mMuted = false;
     mPtt = false;
+    if (action != "create" && action != "join") {
+      logError("Unknown group action.");
+      return;
+    }
     mThread = std::thread([this, settings = std::move(settings),
-                           password = std::move(password)]() mutable {
-      run(settings, password);
+                           password = std::move(password),
+                           action = std::move(action)]() mutable {
+      run(settings, password, action);
       mConnected = false;
       mAudio.stop();
       logInfo("Voice session ended.");
@@ -632,12 +668,14 @@ private:
   std::thread mThread;
   AudioEngine mAudio;
 
-  void run(const ServerSettings &settings, const std::string &password) {
+  void run(const ServerSettings &settings, const std::string &password,
+           const std::string &action) {
     SecureWebSocket socket;
     if (!socket.connect(settings, mStop)) return;
 
     json join = {
       {"type", "join"},
+      {"action", action},
       {"group", settings.groupName},
       {"password", password},
       {"nickname", settings.nickname}
@@ -802,54 +840,69 @@ public:
       mConfigFile.reset();
       return false;
     }
-    if (!mConfigFile->save()) {
-      getSelf().getLogger().warn("Levi Voice Chat could not normalize its config.");
+
+    auto &config = mConfigFile->value();
+    if (config.version < 2) {
+      config.version = 2;
+      if (!mConfigFile->save()) {
+        getSelf().getLogger().warn("Could not migrate Levi Voice Chat settings.");
+      }
     }
-    logInfo("Loaded Levi Voice Chat config.");
+    mMenuAppearance = config.menuAppearance;
+    if (mMenuAppearance != "comfortable" &&
+        mMenuAppearance != "compact" &&
+        mMenuAppearance != "high_contrast") {
+      mMenuAppearance = "comfortable";
+    }
+    logInfo("Loaded Levi Voice Chat settings.");
     return true;
   }
 
   bool enable() {
     const auto config = configSnapshot();
-    const bool moduleRegistered =
-        pl::modmenu::ModuleBuilder(kModuleId, "Levi Voice Chat")
+
+    const bool groupsRegistered =
+        pl::modmenu::ModuleBuilder(kModuleId, "Voice Chat Groups")
           .modId(getSelf().getId())
-          .description("Password-protected group voice chat. No proximity audio. Server rooms are capped at 10 members.")
+          .description("Create a private group or join an existing one. The two tabs are separate from Settings.")
           .defaultEnabled(true)
           .onToggle(onModuleToggle)
-          .config("serverHost", "Voice Server Host", pl::modmenu::ConfigType::Text, config.serverHost)
-          .config("serverPort", "Voice Server Port", pl::modmenu::ConfigType::Text, config.serverPort)
-          .config("certificateSha256", "TLS Certificate SHA-256", pl::modmenu::ConfigType::Text, config.certificateSha256)
-          .config("nickname", "Nickname", pl::modmenu::ConfigType::Text, config.nickname)
-          .config("groupName", "Group Name", pl::modmenu::ConfigType::Text, config.groupName)
-          .config("groupPassword", "Group Password (not saved by the mod)", pl::modmenu::ConfigType::Text, "")
-          .onConfigChanged(onConfigChanged)
+          .onConfigChanged(onGroupConfigChanged)
           .registerModule();
 
-    const bool connectRegistered =
-        moduleRegistered &&
-        pl::modmenu::ButtonBuilder(kConnectButton, "Levi Voice Connect")
-          .moduleId(kModuleId).label("VC").behavior(pl::modmenu::ButtonBehavior::Click)
-          .onEvent(onButtonEvent).registerButton();
+    const bool settingsRegistered =
+        groupsRegistered &&
+        pl::modmenu::ModuleBuilder(kSettingsModuleId, "Voice Chat Settings")
+          .modId(getSelf().getId())
+          .description("Microphone permission and menu appearance only.")
+          .defaultEnabled(true)
+          .onConfigChanged(onSettingsConfigChanged)
+          .registerModule();
 
-    const bool muteRegistered =
-        moduleRegistered &&
-        pl::modmenu::ButtonBuilder(kMuteButton, "Levi Voice Mute")
-          .moduleId(kModuleId).label("M").behavior(pl::modmenu::ButtonBehavior::Toggle)
-          .onEvent(onButtonEvent).registerButton();
-
-    const bool pttRegistered =
-        moduleRegistered &&
-        pl::modmenu::ButtonBuilder(kPttButton, "Levi Voice Push To Talk")
-          .moduleId(kModuleId).label("PTT").behavior(pl::modmenu::ButtonBehavior::Hold)
-          .onEvent(onButtonEvent).registerButton();
-
-    if (!moduleRegistered || !connectRegistered || !muteRegistered || !pttRegistered) {
-      logError("Failed to register Levi Voice Chat controls.");
+    if (!groupsRegistered || !settingsRegistered) {
+      logError("Failed to register Levi Voice Chat menus.");
       unregisterUi();
       return false;
     }
-    logInfo("Levi Voice Chat controls registered. Configure the server, group, and password before connecting.");
+
+    if (!pl::modmenu::setConfigSchemaJson(kModuleId, buildGroupSchema(config).dump())) {
+      logError("Failed to register Create Group / Join Group tabs.");
+      unregisterUi();
+      return false;
+    }
+    if (!pl::modmenu::setConfigSchemaJson(kSettingsModuleId, buildSettingsSchema(config).dump())) {
+      logError("Failed to register Voice Chat Settings.");
+      unregisterUi();
+      return false;
+    }
+
+    if (!registerHudButtons()) {
+      logError("Failed to register Levi Voice Chat HUD buttons.");
+      unregisterUi();
+      return false;
+    }
+
+    logInfo("Voice Chat Groups menu registered with Create Group and Join Group tabs.");
     return true;
   }
 
@@ -863,7 +916,8 @@ public:
     mClient.stop();
     unregisterUi();
     std::lock_guard lock(mConfigMutex);
-    mGroupPassword.clear();
+    mCreatePassword.clear();
+    mJoinPassword.clear();
     mConfigFile.reset();
     return true;
   }
@@ -872,7 +926,10 @@ private:
   ll::mod::NativeMod &mSelf;
   std::mutex mConfigMutex;
   std::optional<pl::config::ConfigFile<levivoice::VoiceChatConfig>> mConfigFile;
-  std::string mGroupPassword;
+  std::string mCreatePassword;
+  std::string mJoinPassword;
+  std::string mMicStatus = "Not checked";
+  std::string mMenuAppearance = "comfortable";
   VoiceClient mClient;
 
   levivoice::VoiceChatConfig configSnapshot() {
@@ -881,14 +938,244 @@ private:
     return mConfigFile->value();
   }
 
-  static void onModuleToggle(std::string_view id, bool enabled) {
-    if (id != kModuleId) return;
-    if (!enabled) instance().mClient.stop();
+  static json textNode(const std::string &id, const std::string &key,
+                       const std::string &category, const std::string &section,
+                       const std::string &title, const std::string &description,
+                       const std::string &placeholder, const std::string &current,
+                       int maxLength) {
+    return json{
+      {"id", id}, {"key", key}, {"category", category}, {"section", section},
+      {"title", title}, {"description", description}, {"type", "text"},
+      {"default_value", current}, {"current_value", current},
+      {"placeholder", placeholder}, {"max_length", maxLength}
+    };
   }
 
-  static void onConfigChanged(std::string_view id, std::string_view key,
-                              std::string_view value) {
-    if (id == kModuleId) instance().handleConfigChanged(key, value);
+  static json sectionNode(const std::string &id, const std::string &category,
+                          const std::string &title, const std::string &description) {
+    return json{
+      {"id", id}, {"category", category}, {"title", title},
+      {"description", description}, {"type", "section"}
+    };
+  }
+
+  static json infoNode(const std::string &id, const std::string &category,
+                       const std::string &title, const std::string &description) {
+    return json{
+      {"id", id}, {"category", category}, {"title", title},
+      {"description", description}, {"type", "info"}
+    };
+  }
+
+  static json buttonNode(const std::string &id, const std::string &key,
+                         const std::string &category, const std::string &title,
+                         const std::string &description,
+                         const std::string &actionValue = "true") {
+    return json{
+      {"id", id}, {"key", key}, {"category", category}, {"title", title},
+      {"description", description}, {"type", "button"},
+      {"action_value", actionValue}
+    };
+  }
+
+  json buildGroupSchema(const levivoice::VoiceChatConfig &config) const {
+    json schema = {
+      {"version", 2},
+      {"default_category", "create"},
+      {"categories", json::array({
+        {
+          {"id", "create"},
+          {"title", "Create Group"},
+          {"description", "Make a new password-protected room."}
+        },
+        {
+          {"id", "join"},
+          {"title", "Join Group"},
+          {"description", "Connect to a group that already exists."}
+        }
+      })},
+      {"nodes", json::array()}
+    };
+
+    auto addConnectionFields = [&](const std::string &category,
+                                   const std::string &prefix) {
+      schema["nodes"].push_back(sectionNode(prefix + "_connection", category,
+          "Connection", "Use the same relay details as the other people in your group."));
+      schema["nodes"].push_back(textNode(prefix + "_host", "serverHost", category,
+          "Connection", "Voice server", "Relay hostname only, without https://.",
+          "voice.example.com", config.serverHost, 253));
+      schema["nodes"].push_back(textNode(prefix + "_port", "serverPort", category,
+          "Connection", "Server port", "TLS WebSocket port. Usually 443.",
+          "443", config.serverPort, 5));
+      schema["nodes"].push_back(textNode(prefix + "_fingerprint", "certificateSha256", category,
+          "Connection", "TLS certificate SHA-256", "Paste the 64-character fingerprint from your relay admin.",
+          "64 hexadecimal characters", config.certificateSha256, 64));
+      schema["nodes"].push_back(textNode(prefix + "_nickname", "nickname", category,
+          "Connection", "Your nickname", "This is the name shown to other group members.",
+          "Player", config.nickname, 24));
+    };
+
+    addConnectionFields("create", "create");
+    schema["nodes"].push_back(sectionNode("create_group_details", "create",
+        "New group", "Choose a unique room name and a strong password."));
+    schema["nodes"].push_back(textNode("create_group_name", "createGroupName", "create",
+        "New group", "Group name", "Up to 32 characters. Group names are case-insensitive.",
+        "e.g. Weekend Squad", config.createGroupName, 32));
+    schema["nodes"].push_back(textNode("create_group_password", "createPassword", "create",
+        "New group", "Group password", "Use 8–128 characters. This password is kept in memory only.",
+        "Create a strong password", mCreatePassword, 128));
+    schema["nodes"].push_back(buttonNode("create_action", "createNow", "create",
+        "Create Group & Connect", "Reserve the group name and join your new room.", "create"));
+    schema["nodes"].push_back(buttonNode("create_leave", "leaveGroup", "create",
+        "Leave Voice Group", "Disconnect from your current group.", "leave"));
+
+    addConnectionFields("join", "join");
+    schema["nodes"].push_back(sectionNode("join_group_details", "join",
+        "Join an existing group", "Enter the exact group name and its password."));
+    schema["nodes"].push_back(textNode("join_group_name", "joinGroupName", "join",
+        "Join an existing group", "Group name", "Ask the group creator for the exact name.",
+        "Enter group name", config.joinGroupName, 32));
+    schema["nodes"].push_back(textNode("join_group_password", "joinPassword", "join",
+        "Join an existing group", "Group password", "The password is checked by the relay and is not saved to the settings file.",
+        "Enter group password", mJoinPassword, 128));
+    schema["nodes"].push_back(buttonNode("join_action", "joinNow", "join",
+        "Join Group", "Connect to this password-protected group.", "join"));
+    schema["nodes"].push_back(buttonNode("join_leave", "leaveGroup", "join",
+        "Leave Voice Group", "Disconnect from your current group.", "leave"));
+    return schema;
+  }
+
+  json buildSettingsSchema(const levivoice::VoiceChatConfig &config) const {
+    json schema = {
+      {"version", 2},
+      {"default_category", "microphone"},
+      {"categories", json::array({
+        {
+          {"id", "microphone"},
+          {"title", "Microphone"},
+          {"description", "Check that LeviLauncher can access your microphone."}
+        },
+        {
+          {"id", "appearance"},
+          {"title", "Appearance"},
+          {"description", "Choose the look of the Levi Voice Chat HUD buttons."}
+        }
+      })},
+      {"nodes", json::array()}
+    };
+
+    const std::string statusTitle = "Microphone permission: " + mMicStatus;
+    const std::string statusDescription =
+        mMicStatus == "Allowed"
+          ? "LeviLauncher can open the microphone. You are ready to use voice chat."
+          : (mMicStatus == "Not allowed"
+              ? "Microphone access was blocked. Allow it in Android Settings, then check again."
+              : "Press Check Microphone to verify permission. This check opens and immediately closes an input stream; it does not record audio.");
+
+    schema["nodes"].push_back(infoNode("microphone_status", "microphone",
+        statusTitle, statusDescription));
+    schema["nodes"].push_back(buttonNode("microphone_check", "checkMicrophonePermission",
+        "microphone", "Check Microphone Permission",
+        "Verify that Android allows LeviLauncher to open the microphone.", "check"));
+    schema["nodes"].push_back(infoNode("microphone_help", "microphone",
+        "Need to allow it?",
+        "Open Android Settings → Apps → LeviLauncher → Permissions → Microphone, choose Allow, return here, and press Check again."));
+
+    json appearance = {
+      {"id", "menu_appearance"},
+      {"key", "menuAppearance"},
+      {"category", "appearance"},
+      {"section", "Menu appearance"},
+      {"title", "HUD button style"},
+      {"description", "Choose the visual style used by the VC, Mute, and Push-to-talk buttons."},
+      {"type", "choice"},
+      {"style", "segmented"},
+      {"default_value", "comfortable"},
+      {"current_value", config.menuAppearance},
+      {"options", json::array({
+        {{"value", "comfortable"}, {"label", "Comfortable"}, {"description", "Larger buttons with a clear accent."}},
+        {{"value", "compact"}, {"label", "Compact"}, {"description", "Smaller, tighter HUD buttons."}},
+        {{"value", "high_contrast"}, {"label", "High Contrast"}, {"description", "Stronger contrast and borders."}}
+      })}
+    };
+    schema["nodes"].push_back(appearance);
+    schema["nodes"].push_back(infoNode("appearance_help", "appearance",
+        "Menu layout",
+        "Create Group and Join Group are separate tabs in the Voice Chat Groups menu. These settings do not contain group names or passwords."));
+    return schema;
+  }
+
+  bool registerHudButtons() {
+    unregisterHudButtons();
+    std::uint32_t normal = 0xFF1F2937;
+    std::uint32_t active = 0xFF2563EB;
+    std::uint32_t border = 0xFF60A5FA;
+    const std::uint32_t text = 0xFFFFFFFF;
+    float scale = 1.0f;
+
+    if (mMenuAppearance == "compact") {
+      normal = 0xFF12352A;
+      active = 0xFF0F766E;
+      border = 0xFF34D399;
+      scale = 0.88f;
+    } else if (mMenuAppearance == "high_contrast") {
+      normal = 0xFF101010;
+      active = 0xFF005FCC;
+      border = 0xFFFFFFFF;
+      scale = 1.08f;
+    }
+
+    const bool openRegistered =
+        pl::modmenu::ButtonBuilder(kOpenMenuButton, "Open Voice Chat Groups")
+          .moduleId(kModuleId).modId(getSelf().getId()).label("VC")
+          .behavior(pl::modmenu::ButtonBehavior::Click)
+          .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
+          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
+          .sizeScale(1.0f, scale).onEvent(onButtonEvent).registerButton();
+
+    const bool muteRegistered =
+        openRegistered &&
+        pl::modmenu::ButtonBuilder(kMuteButton, "Levi Voice Mute")
+          .moduleId(kModuleId).modId(getSelf().getId()).label("M")
+          .behavior(pl::modmenu::ButtonBehavior::Toggle)
+          .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
+          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
+          .sizeScale(0.9f, scale).onEvent(onButtonEvent).registerButton();
+
+    const bool pttRegistered =
+        muteRegistered &&
+        pl::modmenu::ButtonBuilder(kPttButton, "Levi Voice Push To Talk")
+          .moduleId(kModuleId).modId(getSelf().getId()).label("PTT")
+          .behavior(pl::modmenu::ButtonBehavior::Hold)
+          .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
+          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
+          .sizeScale(1.15f, scale).onEvent(onButtonEvent).registerButton();
+
+    if (!openRegistered || !muteRegistered || !pttRegistered) {
+      unregisterHudButtons();
+      return false;
+    }
+    return true;
+  }
+
+  void unregisterHudButtons() {
+    pl::modmenu::unregisterButton(kOpenMenuButton);
+    pl::modmenu::unregisterButton(kMuteButton);
+    pl::modmenu::unregisterButton(kPttButton);
+  }
+
+  static void onModuleToggle(std::string_view id, bool enabled) {
+    if (id == kModuleId && !enabled) instance().mClient.stop();
+  }
+
+  static void onGroupConfigChanged(std::string_view id, std::string_view key,
+                                   std::string_view value) {
+    if (id == kModuleId) instance().handleGroupConfigChanged(key, value);
+  }
+
+  static void onSettingsConfigChanged(std::string_view id, std::string_view key,
+                                      std::string_view value) {
+    if (id == kSettingsModuleId) instance().handleSettingsConfigChanged(key, value);
   }
 
   static void onButtonEvent(std::string_view id, pl::modmenu::ButtonEvent event,
@@ -896,47 +1183,107 @@ private:
     instance().handleButtonEvent(id, event, value);
   }
 
-  void handleConfigChanged(std::string_view key, std::string_view value) {
-    std::lock_guard lock(mConfigMutex);
-    if (key == "groupPassword") {
-      mGroupPassword.assign(value);
-      return; // Never write the group password into config.json.
+  void handleGroupConfigChanged(std::string_view key, std::string_view value) {
+    if (key == "createPassword") {
+      mCreatePassword.assign(value);
+      return;
     }
+    if (key == "joinPassword") {
+      mJoinPassword.assign(value);
+      return;
+    }
+    if (key == "createNow" && value == "create") {
+      startGroup(true);
+      return;
+    }
+    if (key == "joinNow" && value == "join") {
+      startGroup(false);
+      return;
+    }
+    if (key == "leaveGroup") {
+      mClient.stop();
+      logInfo("Left voice group.");
+      return;
+    }
+
+    std::lock_guard lock(mConfigMutex);
     if (!mConfigFile) return;
     auto &config = mConfigFile->value();
     if (key == "serverHost") config.serverHost.assign(value);
     else if (key == "serverPort") config.serverPort.assign(value);
     else if (key == "certificateSha256") config.certificateSha256.assign(value);
     else if (key == "nickname") config.nickname.assign(value);
-    else if (key == "groupName") config.groupName.assign(value);
+    else if (key == "createGroupName") config.createGroupName.assign(value);
+    else if (key == "joinGroupName") config.joinGroupName.assign(value);
     else return;
     if (!mConfigFile->save())
-      getSelf().getLogger().warn("Could not save Levi Voice Chat settings.");
+      getSelf().getLogger().warn("Could not save Voice Chat Groups form values.");
+  }
+
+  void startGroup(bool create) {
+    ServerSettings settings;
+    std::string password;
+    {
+      std::lock_guard lock(mConfigMutex);
+      if (!mConfigFile) return;
+      const auto &config = mConfigFile->value();
+      settings.host = config.serverHost;
+      settings.port = config.serverPort;
+      settings.certificateSha256 = config.certificateSha256;
+      settings.nickname = config.nickname;
+      settings.groupName = create ? config.createGroupName : config.joinGroupName;
+      password = create ? mCreatePassword : mJoinPassword;
+    }
+
+    if (mClient.connected()) {
+      logWarn("Leave the current group before connecting to another group.");
+      return;
+    }
+    if (password.empty()) {
+      logError("Enter the group password in the current tab first.");
+      return;
+    }
+
+    mClient.start(std::move(settings), std::move(password), create ? "create" : "join");
+    {
+      std::lock_guard lock(mConfigMutex);
+      if (create) mCreatePassword.clear();
+      else mJoinPassword.clear();
+    }
+    refreshGroupSchema();
+  }
+
+  void handleSettingsConfigChanged(std::string_view key, std::string_view value) {
+    if (key == "checkMicrophonePermission" && value == "check") {
+      mMicStatus = microphonePermissionIsGranted() ? "Allowed" : "Not allowed";
+      if (mMicStatus == "Allowed") {
+        logInfo("Microphone permission is available.");
+      } else {
+        logWarn("Microphone access is not available. Allow microphone permission for LeviLauncher in Android settings.");
+      }
+      refreshSettingsSchema();
+      return;
+    }
+
+    if (key == "menuAppearance") {
+      if (value != "comfortable" && value != "compact" && value != "high_contrast")
+        return;
+      mMenuAppearance = value;
+      {
+        std::lock_guard lock(mConfigMutex);
+        if (!mConfigFile) return;
+        mConfigFile->value().menuAppearance = mMenuAppearance;
+        if (!mConfigFile->save())
+          getSelf().getLogger().warn("Could not save Voice Chat appearance setting.");
+      }
+      registerHudButtons();
+    }
   }
 
   void handleButtonEvent(std::string_view id, pl::modmenu::ButtonEvent event,
                          float value) {
-    if (id == kConnectButton && event == pl::modmenu::ButtonEvent::Click) {
-      if (mClient.connected()) {
-        mClient.stop();
-        logInfo("Disconnected from voice group.");
-        return;
-      }
-
-      ServerSettings settings;
-      std::string password;
-      {
-        std::lock_guard lock(mConfigMutex);
-        if (!mConfigFile) return;
-        const auto &config = mConfigFile->value();
-        settings.host = config.serverHost;
-        settings.port = config.serverPort;
-        settings.certificateSha256 = config.certificateSha256;
-        settings.nickname = config.nickname;
-        settings.groupName = config.groupName;
-        password = mGroupPassword;
-      }
-      mClient.start(std::move(settings), std::move(password));
+    if (id == kOpenMenuButton && event == pl::modmenu::ButtonEvent::Click) {
+      pl::modmenu::requestOpenMenu();
     } else if (id == kMuteButton &&
                event == pl::modmenu::ButtonEvent::StateChanged) {
       mClient.setMuted(value > 0.5f);
@@ -948,13 +1295,28 @@ private:
     }
   }
 
-  void unregisterUi() {
-    pl::modmenu::unregisterButton(kConnectButton);
-    pl::modmenu::unregisterButton(kMuteButton);
-    pl::modmenu::unregisterButton(kPttButton);
-    pl::modmenu::unregisterModule(kModuleId);
+  void refreshGroupSchema() {
+    if (!mSelf.isUnloaded()) {
+      const auto config = configSnapshot();
+      pl::modmenu::setConfigSchemaJson(kModuleId, buildGroupSchema(config).dump());
+    }
   }
-};
+
+  void refreshSettingsSchema() {
+    if (!mSelf.isUnloaded()) {
+      const auto config = configSnapshot();
+      pl::modmenu::setConfigSchemaJson(kSettingsModuleId, buildSettingsSchema(config).dump());
+    }
+  }
+
+  void unregisterUi() {
+    unregisterHudButtons();
+    pl::modmenu::clearConfigSchema(kModuleId);
+    pl::modmenu::clearConfigSchema(kSettingsModuleId);
+    pl::modmenu::unregisterModule(kModuleId);
+    pl::modmenu::unregisterModule(kSettingsModuleId);
+  }
+}
 
 } // namespace
 
