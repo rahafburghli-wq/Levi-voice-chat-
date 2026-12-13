@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "serverHost": "",
+  "serverPort": "443",
+  "certificateSha256": "",
+  "nickname": "Player",
+  "groupName": ""
+}
