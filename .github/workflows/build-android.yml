@@ -3,14 +3,14 @@ name: Build Levi Voice Chat Android ARM64
 on:
   push:
     branches: [main]
-    paths:
-      - "native/**"
-      - "server/**"
-      - ".github/workflows/build-android.yml"
+    tags:
+      - "v*"
   pull_request:
     paths:
       - "native/**"
       - "server/**"
+      - "lip.toml"
+      - "README.md"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
@@ -77,52 +77,66 @@ jobs:
             -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native/third_party/preloader" \
             -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build native mod and .levipack
+      - name: Build native mod and both packages
         run: cmake --build build-arm64 --target levi_package --parallel 2
 
-      - name: Verify ARM64 library and package contents
+      - name: Verify ARM64 library, LeviPack, and root-layout .mcmod
         shell: bash
         run: |
           set -euo pipefail
-          SO="build-arm64/package/levi_voice_chat/liblevi_voice_chat.so"
-          PACK="build-arm64/levi-voice-chat-0.3.1-arm64-v8a.levipack"
+          SO="build-arm64/package/levipack/levi_voice_chat/liblevi_voice_chat.so"
+          LEVIPACK="build-arm64/LeviVoiceChat.levipack"
+          MCMOD="build-arm64/LeviVoiceChat.mcmod"
           test -s "$SO"
-          test -s "$PACK"
+          test -s "$LEVIPACK"
+          test -s "$MCMOD"
           readelf -h "$SO" | tee /tmp/voice-elf.txt
           grep -q "Class:.*ELF64" /tmp/voice-elf.txt
           grep -q "Machine:.*AArch64" /tmp/voice-elf.txt
           readelf -Ws "$SO" > /tmp/voice-symbols.txt
           grep -q "PLGetModRegistration" /tmp/voice-symbols.txt
-          unzip -t "$PACK"
-          python - "$PACK" <<'PY'
+          unzip -t "$LEVIPACK"
+          unzip -t "$MCMOD"
+          python - "$LEVIPACK" "$MCMOD" <<'PY'
           import json, sys, zipfile
-          path = sys.argv[1]
-          expected = {
+          expected_levipack = {
               "levi_voice_chat/manifest.json",
               "levi_voice_chat/liblevi_voice_chat.so",
               "levi_voice_chat/config/config.json",
               "levi_voice_chat/config/config.schema.json",
           }
-          with zipfile.ZipFile(path) as archive:
-              names = {name for name in archive.namelist() if not name.endswith("/")}
-              assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
-              manifest = json.loads(archive.read("levi_voice_chat/manifest.json"))
-              assert manifest["type"] == "preload-native"
-              assert manifest["name"] == "Levi Voice Chat"
-              assert manifest["entry"] == "liblevi_voice_chat.so"
-              assert manifest["version"] == "0.3.1"
-              assert manifest["minecraft_versions"] == ["1.26.70*"]
+          expected_mcmod = {
+              "manifest.json",
+              "liblevi_voice_chat.so",
+              "config/config.json",
+              "config/config.schema.json",
+          }
+          for path, expected, manifest_path in (
+              (sys.argv[1], expected_levipack, "levi_voice_chat/manifest.json"),
+              (sys.argv[2], expected_mcmod, "manifest.json"),
+          ):
+              with zipfile.ZipFile(path) as archive:
+                  names = {name for name in archive.namelist() if not name.endswith("/")}
+                  assert names == expected, f"Unexpected entries in {path}: {sorted(names)}"
+                  manifest = json.loads(archive.read(manifest_path))
+                  assert manifest["type"] == "preload-native"
+                  assert manifest["name"] == "Levi Voice Chat"
+                  assert manifest["entry"] == "liblevi_voice_chat.so"
+                  assert manifest["version"] == "0.3.2-beta.1"
+                  assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
-      - name: Upload .levipack build artifact
+      - name: Upload both Android package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Levi-Voice-Chat-0.3.1-Android-ARM64
-          path: build-arm64/levi-voice-chat-0.3.1-arm64-v8a.levipack
+          name: Levi-Voice-Chat-0.3.2-beta.1-Android-ARM64
+          path: |
+            build-arm64/LeviVoiceChat.mcmod
+            build-arm64/LeviVoiceChat.levipack
           if-no-files-found: error
           retention-days: 30
 
-      - name: Remove stale LeviPack assets from rolling release
+      - name: Remove stale LeviMC development assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,21 +163,59 @@ jobs:
           overwrite_files: true
           generate_release_notes: true
           body: |
-            Android ARM64 LeviPack for Minecraft Bedrock 1.26.70 / LeviLauncher.
+            Android ARM64 builds for Minecraft Bedrock 1.26.70 / LeviLauncher.
 
-            Features in this development build:
-            - Dedicated Create Group, Join Group, Server, and Group Members tabs
-            - Two touchscreen HUD buttons: MUTE toggle and GROUP in-game roster toggle
-            - Configurable Android keyboard shortcut for the same MUTE toggle (default M)
-            - In-game roster overlay showing each nickname and live muted/unmuted status; tap GROUP again to close
-            - Open-microphone audio while unmuted; no audio packets are sent while muted
-            - Opus mono voice at 48 kHz / 20 ms frames
-            - Microphone permission checking and HUD appearance settings
-            - TLS WebSocket with SHA-256 certificate pinning
-            - Server-enforced limit of 10 members per group
-            - No proximity audio or player-position tracking
+            - Public groups can be created and joined with the group name only.
+            - Passwords are optional; protected groups use 8–128 characters.
+            - Separate Create Group, Join Group, Server, and Group Members tabs.
+            - MUTE toggle and in-game GROUP roster overlay.
+            - Keyboard MUTE shortcut (default M), open microphone while unmuted.
+            - Opus mono voice at 48 kHz / 20 ms frames.
+            - TLS WebSocket with SHA-256 certificate pinning.
+            - Server-enforced maximum of 10 group members.
+            - No proximity audio or player-position tracking.
 
-            A separately hosted Levi Voice Chat relay server is required. See the server README and native mod README for setup details.
+            The release contains both LeviVoiceChat.mcmod (LeviMC catalog layout) and LeviVoiceChat.levipack (manual LeviLauncher import).
 
-            This is a development release. It has passed CI build checks only; it has not yet been verified on a physical Android device.
-          files: build-arm64/levi-voice-chat-0.3.1-arm64-v8a.levipack
+            Automated build and relay tests only. A real two-device Android voice test is still required.
+          files: |
+            build-arm64/LeviVoiceChat.mcmod
+            build-arm64/LeviVoiceChat.levipack
+
+      - name: Publish versioned LeviMC catalog prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[catalog-release]')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.3.2-beta.1
+          name: Levi Voice Chat v0.3.2-beta.1
+          target_commitish: main
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          generate_release_notes: true
+          body: |
+            LeviMC catalog prerelease for Minecraft Bedrock 1.26.70 / LeviLauncher Android ARM64.
+
+            Public groups may be joined by group name alone. Protected groups require their 8–128 character password.
+
+            Automated Android ARM64 build and relay integration tests passed. This release has not yet been verified with a real two-device Android voice call.
+          files: |
+            build-arm64/LeviVoiceChat.mcmod
+            build-arm64/LeviVoiceChat.levipack
+
+      - name: Publish a release for a pushed SemVer tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Levi Voice Chat ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          overwrite_files: true
+          generate_release_notes: true
+          body: |
+            Android ARM64 LeviMC package for Minecraft Bedrock 1.26.70 / LeviLauncher.
+
+            See README.md for requirements, installation, settings, relay setup, and limitations. Physical Android voice testing status is stated there.
+          files: |
+            build-arm64/LeviVoiceChat.mcmod
+            build-arm64/LeviVoiceChat.levipack
