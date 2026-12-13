@@ -1,43 +1,58 @@
-# Levi Voice Chat
+# Levi Voice Chat 0.2.0
 
 **Password-protected group voice chat for Minecraft Bedrock on LeviLauncher Android.**
 
-A native Android ARM64 LeviPack for Bedrock `1.26.70`. Players join named, password-protected voice groups. Everyone in a group can hear one another; there is **no proximity audio** and no Minecraft position tracking.
+A native Android ARM64 LeviPack for Bedrock 1.26.70. Players speak together in named groups. There is **no proximity audio** and no Minecraft position tracking.
 
-## Features in the source
+## The menus
+
+The client now has two separate Mod Menu modules:
+
+### Voice Chat Groups
+
+This is the actual group menu, with two horizontal tabs:
+
+- **Create Group** — enter relay details, nickname, a new group name, and a password, then choose **Create Group & Connect**. The server refuses to create a name that already exists.
+- **Join Group** — enter the same relay details, existing group name, and its password, then choose **Join Group**. Joining does not silently create a missing group.
+
+Group names are case-insensitive. Passwords are held in memory by the client and are not written to its settings file. The menu presents separate fields and action buttons for each tab.
+
+### Voice Chat Settings
+
+Settings contains only:
+- **Microphone** — check whether LeviLauncher can open the Android microphone. The check opens and immediately closes an input stream; it does not record. When access is blocked, Android Settings instructions are shown.
+- **Appearance** — choose Comfortable, Compact, or High Contrast HUD button styling.
+
+Group names, passwords, relay details, and join/create actions are not placed in Voice Chat Settings.
+
+The VC HUD button opens the Mod Menu. Hold PTT to speak and tap M to mute or unmute.
+
+## Voice and security
 
 - Android microphone capture and speaker playback using AAudio.
-- Opus voice encoding/decoding at 48 kHz mono with 20 ms frames.
-- Hold-to-talk and mute controls in LeviLauncher's Mod Menu / HUD buttons.
+- Opus voice at 48 kHz mono with 20 ms frames.
+- Hold-to-talk and mute controls.
 - TLS WebSocket transport with a pinned SHA-256 server-certificate fingerprint.
 - Group passwords stored by the server as salted scrypt hashes.
 - A server-enforced maximum of **10 connected members per group**.
-- Server integration tests for password checks, voice packet relay, and rejection of the 11th member.
+- No proximity audio, player-position hooks, or 3D spatial attenuation.
 
 ## Target and package
 
 - Minecraft Bedrock 1.26.70
 - LeviLauncher for Android
 - ARM64 (arm64-v8a)
-- One `.levipack`
-- No Windows, LeviLamina, or `.mcpack` build
+- One .levipack
+- No Windows, LeviLamina, or .mcpack build
 
 ## A relay server is required
 
 The LeviPack is the Android client. It does not host an internet voice server inside Minecraft. A separately hosted Levi Voice Chat relay is required and must be reachable over TLS by all group members.
 
-See [Server Setup](server/README.md) for deployment and [Android Mod Setup](native/README.md) for the in-game settings. There is no public default server address; a group admin must host one.
+See [Server Setup](server/README.md) for deployment and [Android Menu Setup](native/README.md) for the in-game controls. There is no public default server address; a group admin must host one.
 
-The first person to join a new group name reserves that name with the chosen password. Other players must enter the same group name and password. The relay—not the client—enforces the 10-user maximum.
+## Build and testing status
 
-## Releases and testing status
+GitHub Actions builds the ARM64 .levipack, validates the package structure and ELF architecture, and runs relay integration tests for creating, joining, passwords, voice forwarding, and the 10-user maximum. Successful pushes publish a rolling development release at [GitHub Releases](https://github.com/rahafburghli-wq/Levi-voice-chat-/releases).
 
-GitHub Actions builds the Android ARM64 `.levipack`, validates the package structure and ELF architecture, and runs relay integration tests. Successful pushes to `main` publish a rolling development release at [GitHub Releases](https://github.com/rahafburghli-wq/Levi-voice-chat-/releases).
-
-A successful CI build is not the same as a real-device test. The first release remains a development build until microphone permission, LeviLauncher import, and two-way voice have been confirmed on Android devices.
-
-## Project structure
-
-- `native/` — LeviLauncher preload-native module and Android audio/network client.
-- `server/` — TLS WebSocket room relay and integration tests.
-- `docs/` — design notes and group behavior.
+CI passing is not the same as a real-device test. This remains a development build until the new tabs, microphone permission, and two-way voice have been confirmed on Android devices.
