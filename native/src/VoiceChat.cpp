@@ -19,6 +19,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <iterator>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -266,30 +268,24 @@ private:
   std::deque<std::int16_t> mPlayback;
 
   static aaudio_data_callback_result_t dataCallback(
-      AAudioStream *, void *userData, void *audioData, std::int32_t numFrames) {
+      AAudioStream *stream, void *userData, void *audioData, std::int32_t numFrames) {
     auto *self = static_cast<AudioEngine *>(userData);
     if (!self || !audioData || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
 
     auto *samples = static_cast<std::int16_t *>(audioData);
     std::lock_guard lock(self->mQueueMutex);
-    if (!self->mRunning.load() && self->mInput != nullptr) {
-      // The stream may begin callbacks just before the start flag is set.
-    }
-    if (self->mInput != nullptr) {
-      const std::size_t count = static_cast<std::size_t>(numFrames);
+    const std::size_t count = static_cast<std::size_t>(numFrames);
+    if (stream == self->mInput) {
       for (std::size_t i = 0; i < count; ++i) self->mCapture.push_back(samples[i]);
       while (self->mCapture.size() > kAudioQueueLimit)
         self->mCapture.pop_front();
     } else {
-      auto *out = samples;
-      std::fill(out, out + numFrames, 0);
-      const std::size_t count = static_cast<std::size_t>(numFrames);
       const std::size_t available = std::min(count, self->mPlayback.size());
       for (std::size_t i = 0; i < available; ++i) {
-        out[i] = self->mPlayback.front();
+        samples[i] = self->mPlayback.front();
         self->mPlayback.pop_front();
       }
-      if (available < count) std::fill(out + available, out + count, 0);
+      if (available < count) std::fill(samples + available, samples + count, 0);
     }
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
   }
@@ -679,7 +675,9 @@ private:
 
       if (joined && audioStarted && now - lastSend >= 20ms) {
         lastSend = now;
-        if (mPtt.load() && !mMuted.load() && mAudio.popCapture(captured)) {
+        if (!mPtt.load() || mMuted.load()) {
+          mAudio.clearCapture();
+        } else if (mAudio.popCapture(captured)) {
           const int bytes = opus_encode(encoder, captured.data(), kFrameSamples,
                                         encoded.data(), encoded.size());
           if (bytes > 0) {
@@ -692,8 +690,6 @@ private:
               break;
             }
           }
-        } else {
-          mAudio.clearCapture();
         }
       }
 
