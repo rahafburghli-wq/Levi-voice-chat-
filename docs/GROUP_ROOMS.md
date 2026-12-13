@@ -1,37 +1,27 @@
-# Group Rooms and Server Setup
+# Group rooms and relay setup
 
-Levi Voice Chat uses password-protected rooms on a Mumble-compatible voice server. It does not create an internet voice server inside Minecraft.
+Levi Voice Chat uses its own TLS WebSocket room relay. The relay is separate from Minecraft; every player in a group connects to the same host and port.
 
-## Room configuration
+## Create a group
 
-For each group, a server administrator must create a separate channel and configure:
+The first player who joins a new group name creates it by supplying a password of 8–128 characters. The server generates a random salt and stores only a scrypt hash. The raw password is not written to the group database or server logs.
 
-1. A unique room/channel name.
-2. A unique access token used as the group's password.
-3. Channel ACL rules that allow users with that token to enter.
-4. A channel maximum of **10 users**.
+Other players enter the same relay host and port, group name (case-insensitive), group password, and their own nickname.
 
-The server enforces the limit. The eleventh user must be rejected even if their client is modified. A client-side display counter is not sufficient.
+## Ten-user maximum
 
-## How players join
+Every active room is capped at **10** connected clients by the relay. The server rejects the 11th client. The number is not a local client setting and cannot be bypassed by modifying the mod.
 
-Each player enters the same:
-- Server address and port.
-- Room/group name.
-- Username/nickname.
-- Group password/access token.
+## Password reset
 
-They connect to the Mumble-compatible server and join that room. Anyone with the correct access token and server access can join, up to the server's ten-member channel limit.
+Group password records persist after everyone leaves. To reset a group password, stop the relay, remove that group's record from `data/groups.json`, and restart it. The next join creates the new password record.
 
-## Security notes
+The first player to create a group name reserves it. Use a hard-to-guess group name and a strong password when the room should be private. Anyone who knows the password can join until all 10 slots are occupied.
 
-- Use a different access token for each group.
-- Do not share a group token publicly.
-- Use TLS with normal server certificate validation.
-- Never put a server administrator password in the mod configuration.
-- Do not store a room token in a public GitHub file, source code, or release description.
-- If a group token leaks, revoke it on the server and issue a new one.
+## TLS certificate pin
 
-## Important limitation
+The Android mod requires the SHA-256 fingerprint of the TLS certificate presented by the relay. Calculate it from the leaf certificate in DER form using:
 
-A Mumble access token is not automatically a password field on every server. The server administrator must configure channel ACLs to use the token. If the server cannot enforce a per-channel maximum of 10, it is not configured correctly for the stated group limit.
+`openssl x509 -in /path/to/fullchain.pem -outform DER | sha256sum`
+
+Enter the 64 hexadecimal characters in the mod's TLS Certificate SHA-256 setting. When the certificate is renewed, update the pin on every client.
