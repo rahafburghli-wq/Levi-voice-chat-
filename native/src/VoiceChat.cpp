@@ -633,14 +633,14 @@ public:
 
   void start(ServerSettings settings, std::string password, std::string action) {
     stop();
-    if (password.size() < 8 || password.size() > 128) {
-      logError("Group password must be between 8 and 128 characters.");
+    if ((!password.empty() && password.size() < 8) || password.size() > 128) {
+      logError("Leave the password blank for a public group, or use 8–128 characters.");
       return;
     }
     if (settings.groupName.empty() || settings.groupName.size() > 32 ||
         settings.nickname.empty() || settings.nickname.size() > 24 ||
         settings.host.empty()) {
-      logError("Fill in the server host, nickname, group name, and group password.");
+      logError("Fill in the server host, nickname, and group name.");
       return;
     }
     mStop = false;
@@ -1057,7 +1057,7 @@ private:
         {
           {"id", "create"},
           {"title", "Create Group"},
-          {"description", "Create a new password-protected voice room."}
+          {"description", "Create a public or password-protected voice room."}
         },
         {
           {"id", "join"},
@@ -1093,27 +1093,27 @@ private:
 
     // Create Group contains only the fields and action needed to create a room.
     schema["nodes"].push_back(sectionNode("create_group_details", "create",
-        "New group", "Choose a unique room name and a strong password."));
+        "New group", "Choose a unique room name. Add a password only if you want to restrict access."));
     schema["nodes"].push_back(textNode("create_group_name", "createGroupName", "create",
         "New group", "Group name", "Up to 32 characters. Group names are case-insensitive.",
         "e.g. Weekend Squad", config.createGroupName, 32));
     schema["nodes"].push_back(textNode("create_group_password", "createPassword", "create",
-        "New group", "Group password", "Use 8–128 characters. This password is kept in memory only.",
-        "Create a strong password", mCreatePassword, 128));
+        "New group", "Optional group password", "Leave blank for a public group. Otherwise use 8–128 characters. Kept in memory only.",
+        "Optional password", mCreatePassword, 128));
     schema["nodes"].push_back(buttonNode("create_action", "createNow", "create",
         "Create Group & Connect", "Reserve the group name and join your new room.", "create"));
 
     // Join Group contains only the fields and action needed to join a room.
     schema["nodes"].push_back(sectionNode("join_group_details", "join",
-        "Join an existing group", "Enter the exact group name and its password."));
+        "Join an existing group", "Enter the group name. Leave the password blank for public groups."));
     schema["nodes"].push_back(textNode("join_group_name", "joinGroupName", "join",
         "Join an existing group", "Group name", "Ask the group creator for the exact name.",
         "Enter group name", config.joinGroupName, 32));
     schema["nodes"].push_back(textNode("join_group_password", "joinPassword", "join",
-        "Join an existing group", "Group password", "The password is checked by the relay and is not saved to the settings file.",
-        "Enter group password", mJoinPassword, 128));
+        "Join an existing group", "Optional group password", "Leave blank for public groups. Protected groups need their 8–128 character password.",
+        "Password (if required)", mJoinPassword, 128));
     schema["nodes"].push_back(buttonNode("join_action", "joinNow", "join",
-        "Join Group", "Connect to this password-protected group.", "join"));
+        "Join Group", "Join this group by name, and enter a password only if it is protected.", "join"));
 
     // Shared server details appear once, and disconnect is not duplicated on both tabs.
     schema["nodes"].push_back(sectionNode("server_connection", "connection",
@@ -1335,11 +1335,6 @@ private:
       logWarn("Leave the current group before connecting to another group.");
       return;
     }
-    if (password.empty()) {
-      logError("Enter the group password in the current tab first.");
-      return;
-    }
-
     mClient.start(std::move(settings), std::move(password), create ? "create" : "join");
     {
       std::lock_guard lock(mConfigMutex);
