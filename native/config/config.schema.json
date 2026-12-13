@@ -1,16 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Levi Voice Chat",
-  "description": "Android group voice chat settings.",
+  "title": "Voice Chat Settings",
+  "description": "Only microphone access and appearance preferences are stored here.",
   "type": "object",
   "properties": {
-    "version": { "type": "integer", "const": 1 },
-    "serverHost": { "type": "string", "title": "Voice server host" },
-    "serverPort": { "type": "string", "title": "Voice server port", "default": "443" },
-    "certificateSha256": { "type": "string", "title": "TLS certificate SHA-256" },
-    "nickname": { "type": "string", "title": "Nickname", "default": "Player" },
-    "groupName": { "type": "string", "title": "Group name" }
+    "version": { "type": "integer", "const": 2 },
+    "serverHost": { "type": "string" },
+    "serverPort": { "type": "string", "default": "443" },
+    "certificateSha256": { "type": "string" },
+    "nickname": { "type": "string", "default": "Player" },
+    "createGroupName": { "type": "string" },
+    "joinGroupName": { "type": "string" },
+    "menuAppearance": { "type": "string", "enum": ["comfortable", "compact", "high_contrast"], "default": "comfortable" }
   },
-  "required": ["version", "serverHost", "serverPort", "certificateSha256", "nickname", "groupName"],
+  "required": ["version", "serverHost", "serverPort", "certificateSha256", "nickname", "createGroupName", "joinGroupName", "menuAppearance"],
   "additionalProperties": false
 }
