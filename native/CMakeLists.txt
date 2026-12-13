@@ -53,9 +53,6 @@ FetchContent_Declare(mbedtls
 
 FetchContent_MakeAvailable(nlohmann_json boost_pfr magic_enum fmt opus mbedtls)
 
-# Keep the peer certificate available so the client can verify its pinned SHA-256.
-target_compile_definitions(mbedtls PRIVATE MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
-
 add_subdirectory("${PRELOADER_ANDROID_ROOT}" "${CMAKE_BINARY_DIR}/_preloader_android")
 
 add_library(levi_voice_chat SHARED src/VoiceChat.cpp)
@@ -76,8 +73,6 @@ target_link_libraries(levi_voice_chat PRIVATE
   preloader nlohmann_json::nlohmann_json Boost::pfr magic_enum::magic_enum
   fmt::fmt opus mbedtls mbedx509 mbedcrypto
   "${AAUDIO_LIB}" "${ANDROID_LOG_LIB}" "${ANDROID_LIB}")
-
-target_compile_definitions(levi_voice_chat PRIVATE MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
 
 target_compile_options(levi_voice_chat PRIVATE
   -Wall -Wextra -Wpedantic
