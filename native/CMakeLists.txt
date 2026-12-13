@@ -107,7 +107,9 @@ add_custom_command(
 
 add_custom_command(
   OUTPUT "${VOICE_MCMOD}"
-  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${MCMOD_STAGE}"
+  # Keep MCMOD_STAGE itself: CMake uses it as the command's working directory.
+  COMMAND "${CMAKE_COMMAND}" -E rm -f "${MCMOD_STAGE}/manifest.json" "${MCMOD_STAGE}/liblevi_voice_chat.so"
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${MCMOD_STAGE}/config"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${MCMOD_STAGE}/config"
   COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/manifest.json" "${MCMOD_STAGE}/manifest.json"
   COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.json" "${MCMOD_STAGE}/config/config.json"
