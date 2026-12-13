@@ -6,37 +6,43 @@
 
 namespace levivoice {
 struct VoiceChatConfig {
-  int version = 1;
+  int version = 2;
   std::string serverHost = "";
   std::string serverPort = "443";
   std::string certificateSha256 = "";
   std::string nickname = "Player";
-  std::string groupName = "";
+  std::string createGroupName = "";
+  std::string joinGroupName = "";
+  std::string menuAppearance = "comfortable";
 };
 }
 
 namespace pl::config {
 template <> struct Schema<levivoice::VoiceChatConfig> {
-  static constexpr std::string_view title = "Levi Voice Chat";
+  static constexpr std::string_view title = "Voice Chat Settings";
   static constexpr std::string_view description =
-      "Android group voice chat. The group password is memory-only.";
+      "Only microphone access and appearance preferences are stored here.";
   static constexpr FieldSchema field(std::string_view name) {
     if (name == "version")
       return {"Version", "Config schema version.", std::nullopt, std::nullopt, true};
     if (name == "serverHost")
-      return {"Voice server host", "Hostname only. Requires WSS and certificate pinning.",
+      return {"Voice server host", "Stored connection endpoint for the group menu.",
               std::nullopt, std::nullopt, false};
     if (name == "serverPort")
-      return {"Voice server port", "TLS WebSocket port, usually 443.",
-              1, 65535, false};
+      return {"Voice server port", "TLS WebSocket port.", 1, 65535, false};
     if (name == "certificateSha256")
-      return {"TLS certificate SHA-256", "64 hexadecimal characters, no colons.",
+      return {"TLS certificate SHA-256", "Pinned relay certificate fingerprint.",
               std::nullopt, std::nullopt, false};
     if (name == "nickname")
-      return {"Nickname", "Name shown to group members.",
+      return {"Nickname", "Name shown to the group.", std::nullopt, std::nullopt, false};
+    if (name == "createGroupName")
+      return {"Create tab group name", "Last group name used in Create Group.",
               std::nullopt, std::nullopt, false};
-    if (name == "groupName")
-      return {"Group name", "Group / room name.",
+    if (name == "joinGroupName")
+      return {"Join tab group name", "Last group name used in Join Group.",
+              std::nullopt, std::nullopt, false};
+    if (name == "menuAppearance")
+      return {"Menu appearance", "Visual style for Levi Voice Chat HUD buttons.",
               std::nullopt, std::nullopt, false};
     return {};
   }
