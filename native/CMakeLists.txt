@@ -79,24 +79,49 @@ target_compile_options(levi_voice_chat PRIVATE
   -fvisibility=hidden -fvisibility-inlines-hidden)
 
 set(VOICE_PACKAGE_ID "levi_voice_chat")
-set(VOICE_PACKAGE_VERSION "0.3.1")
-set(PACKAGE_STAGE "${CMAKE_BINARY_DIR}/package/${VOICE_PACKAGE_ID}")
-file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/package")
-set(VOICE_LEVIPACK "${CMAKE_BINARY_DIR}/levi-voice-chat-${VOICE_PACKAGE_VERSION}-arm64-v8a.levipack")
+set(VOICE_PACKAGE_VERSION "0.3.2-beta.1")
+set(PACKAGE_ROOT "${CMAKE_BINARY_DIR}/package")
+set(LEVIPACK_STAGE "${PACKAGE_ROOT}/levipack/${VOICE_PACKAGE_ID}")
+set(MCMOD_STAGE "${PACKAGE_ROOT}/mcmod")
+# add_custom_command() enters its working directory before executing any commands.
+# Create both archive working directories at configure time.
+file(MAKE_DIRECTORY "${PACKAGE_ROOT}/levipack" "${MCMOD_STAGE}")
+set(VOICE_LEVIPACK "${CMAKE_BINARY_DIR}/LeviVoiceChat.levipack")
+set(VOICE_MCMOD "${CMAKE_BINARY_DIR}/LeviVoiceChat.mcmod")
 
 add_custom_command(
   OUTPUT "${VOICE_LEVIPACK}"
-  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${PACKAGE_STAGE}"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${PACKAGE_STAGE}/config"
-  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/manifest.json" "${PACKAGE_STAGE}/manifest.json"
-  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.json" "${PACKAGE_STAGE}/config/config.json"
-  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json" "${PACKAGE_STAGE}/config/config.schema.json"
-  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:levi_voice_chat>" "${PACKAGE_STAGE}/liblevi_voice_chat.so"
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVIPACK_STAGE}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVIPACK_STAGE}/config"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/manifest.json" "${LEVIPACK_STAGE}/manifest.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.json" "${LEVIPACK_STAGE}/config/config.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json" "${LEVIPACK_STAGE}/config/config.schema.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:levi_voice_chat>" "${LEVIPACK_STAGE}/liblevi_voice_chat.so"
   COMMAND "${CMAKE_COMMAND}" -E tar cfv "${VOICE_LEVIPACK}" --format=zip "${VOICE_PACKAGE_ID}"
-  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/package"
+  WORKING_DIRECTORY "${PACKAGE_ROOT}/levipack"
   DEPENDS levi_voice_chat "${CMAKE_CURRENT_LIST_DIR}/manifest.json"
           "${CMAKE_CURRENT_LIST_DIR}/config/config.json"
           "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json"
-  COMMENT "Packaging Android ARM64 Levi Voice Chat"
+  COMMENT "Packaging Android ARM64 Levi Voice Chat LeviPack"
   VERBATIM)
-add_custom_target(levi_package DEPENDS "${VOICE_LEVIPACK}")
+
+add_custom_command(
+  OUTPUT "${VOICE_MCMOD}"
+  # Keep MCMOD_STAGE itself: CMake uses it as the command's working directory.
+  COMMAND "${CMAKE_COMMAND}" -E rm -f "${MCMOD_STAGE}/manifest.json" "${MCMOD_STAGE}/liblevi_voice_chat.so"
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${MCMOD_STAGE}/config"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${MCMOD_STAGE}/config"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/manifest.json" "${MCMOD_STAGE}/manifest.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.json" "${MCMOD_STAGE}/config/config.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json" "${MCMOD_STAGE}/config/config.schema.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:levi_voice_chat>" "${MCMOD_STAGE}/liblevi_voice_chat.so"
+  COMMAND "${CMAKE_COMMAND}" -E tar cfv "${VOICE_MCMOD}" --format=zip
+          manifest.json liblevi_voice_chat.so config
+  WORKING_DIRECTORY "${MCMOD_STAGE}"
+  DEPENDS levi_voice_chat "${CMAKE_CURRENT_LIST_DIR}/manifest.json"
+          "${CMAKE_CURRENT_LIST_DIR}/config/config.json"
+          "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json"
+  COMMENT "Packaging root-layout LeviMC .mcmod"
+  VERBATIM)
+
+add_custom_target(levi_package DEPENDS "${VOICE_LEVIPACK}" "${VOICE_MCMOD}")

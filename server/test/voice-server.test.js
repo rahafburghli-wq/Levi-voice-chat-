@@ -90,6 +90,25 @@ test("TLS group relay creates groups, joins only existing groups, relays voice, 
   assert.equal(missingJoin.type, "error");
   assert.equal(missingJoin.code, "group-not-found");
 
+  const noPassword = await connect(url);
+  sockets.push(noPassword);
+  const missingProtectedPassword = await join(noPassword, "Raid Team", "", "PlayerNoPassword");
+  assert.equal(missingProtectedPassword.type, "error");
+  assert.equal(missingProtectedPassword.code, "wrong-password");
+
+  const openCreator = await connect(url);
+  sockets.push(openCreator);
+  const openCreated = await join(openCreator, "Open Squad", "", "OpenCreator", "create");
+  assert.equal(openCreated.type, "joined");
+  assert.equal(openCreated.created, true);
+
+  const openMember = await connect(url);
+  sockets.push(openMember);
+  const openJoined = await join(openMember, "open squad", "", "OpenMember");
+  assert.equal(openJoined.type, "joined");
+  assert.equal(openJoined.created, false);
+  assert.equal(openJoined.count, 2);
+
   const second = await connect(url);
   sockets.push(second);
   const firstRosterWithSecond = waitForMessage(first, message =>

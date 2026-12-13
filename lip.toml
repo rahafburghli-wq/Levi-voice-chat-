@@ -1,0 +1,16 @@
+format = 4
+id = "github.com/rahafburghli-wq/Levi-voice-chat-"
+version = "0.3.2-beta.1"
+
+[info]
+name = "Levi Voice Chat"
+description = "Group voice chat for Bedrock: create public or password-protected rooms, talk with up to 10 players, and view the in-game roster."
+tags = ["social", "utility"]
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://{{id}}/releases/download/v{{version}}/LeviVoiceChat.mcmod"]

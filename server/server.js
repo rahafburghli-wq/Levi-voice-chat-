@@ -55,15 +55,23 @@ function createGroupStore(storePath) {
       if (record) {
         return { ok: false, code: "group-exists", created: false };
       }
-      const salt = crypto.randomBytes(16);
-      const hash = crypto.scryptSync(password, salt, 32);
-      records[key] = { displayName: groupName, salt: salt.toString("hex"), hash: hash.toString("hex") };
+      if (password.length === 0) {
+        records[key] = { displayName: groupName, public: true };
+      } else {
+        const salt = crypto.randomBytes(16);
+        const hash = crypto.scryptSync(password, salt, 32);
+        records[key] = { displayName: groupName, public: false, salt: salt.toString("hex"), hash: hash.toString("hex") };
+      }
       persist();
       return { ok: true, created: true };
     }
 
     if (!record) {
       return { ok: false, code: "group-not-found", created: false };
+    }
+
+    if (record.public === true) {
+      return { ok: true, created: false };
     }
 
     try {
@@ -159,8 +167,9 @@ function createVoiceServer(options = {}) {
     const password = payload.password;
     if (!groupName || !nickname ||
         typeof password !== "string" ||
-        password.length < 8 || password.length > MAX_PASSWORD_LENGTH) {
-      return reject(client, "invalid-join", "Check the group name, nickname, and password (8-128 characters).");
+        password.length > MAX_PASSWORD_LENGTH ||
+        (password.length > 0 && password.length < 8)) {
+      return reject(client, "invalid-join", "Leave the password blank for a public group, or use 8-128 characters.");
     }
 
     const action = payload.action === "create" ? "create" : "join";
@@ -340,7 +349,7 @@ if (require.main === module) {
 
   server.listen().then(address => {
     console.log("Levi Voice Chat relay listening on " + JSON.stringify(address));
-    console.log("Each password-protected room is capped at " + MAX_USERS + " members.");
+    console.log("Each voice room is capped at " + MAX_USERS + " members; passwords are optional.");
   }).catch(error => {
     console.error(error);
     process.exit(1);
