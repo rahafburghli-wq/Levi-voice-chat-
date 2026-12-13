@@ -11,7 +11,7 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/ssl.h>
 #include <nlohmann/json.hpp>
-#include <opus/opus.h>
+#include <opus.h>
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
 
