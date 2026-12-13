@@ -9,11 +9,11 @@ if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
   message(FATAL_ERROR "Levi Voice Chat is Android ARM64 only (arm64-v8a).")
 endif()
 
-get_filename_component(VOICE_CHAT_ROOT "\${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
-set(PRELOADER_ANDROID_ROOT "\${VOICE_CHAT_ROOT}/third_party/preloader" CACHE PATH
+get_filename_component(VOICE_CHAT_ROOT "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
+set(PRELOADER_ANDROID_ROOT "${VOICE_CHAT_ROOT}/third_party/preloader" CACHE PATH
     "Path to LiteLDev/preloader-android")
-if(NOT EXISTS "\${PRELOADER_ANDROID_ROOT}/include/pl/Config.hpp")
-  message(FATAL_ERROR "Missing preloader-android at \${PRELOADER_ANDROID_ROOT}")
+if(NOT EXISTS "${PRELOADER_ANDROID_ROOT}/include/pl/Config.hpp")
+  message(FATAL_ERROR "Missing preloader-android at ${PRELOADER_ANDROID_ROOT}")
 endif()
 
 include(FetchContent)
@@ -53,7 +53,10 @@ FetchContent_Declare(mbedtls
 
 FetchContent_MakeAvailable(nlohmann_json boost_pfr magic_enum fmt opus mbedtls)
 
-add_subdirectory("\${PRELOADER_ANDROID_ROOT}" "\${CMAKE_BINARY_DIR}/_preloader_android")
+# Keep the peer certificate available so the client can verify its pinned SHA-256.
+target_compile_definitions(mbedtls PRIVATE MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
+
+add_subdirectory("${PRELOADER_ANDROID_ROOT}" "${CMAKE_BINARY_DIR}/_preloader_android")
 
 add_library(levi_voice_chat SHARED src/VoiceChat.cpp)
 set_target_properties(levi_voice_chat PROPERTIES
@@ -62,8 +65,8 @@ set_target_properties(levi_voice_chat PROPERTIES
   VISIBILITY_INLINES_HIDDEN YES)
 
 target_include_directories(levi_voice_chat PRIVATE
-  "\${CMAKE_CURRENT_LIST_DIR}/src"
-  "\${PRELOADER_ANDROID_ROOT}/include")
+  "${CMAKE_CURRENT_LIST_DIR}/src"
+  "${PRELOADER_ANDROID_ROOT}/include")
 
 find_library(ANDROID_LOG_LIB log REQUIRED)
 find_library(ANDROID_LIB android REQUIRED)
@@ -72,7 +75,9 @@ find_library(AAUDIO_LIB aaudio REQUIRED)
 target_link_libraries(levi_voice_chat PRIVATE
   preloader nlohmann_json::nlohmann_json Boost::pfr magic_enum::magic_enum
   fmt::fmt opus mbedtls mbedx509 mbedcrypto
-  "\${AAUDIO_LIB}" "\${ANDROID_LOG_LIB}" "\${ANDROID_LIB}")
+  "${AAUDIO_LIB}" "${ANDROID_LOG_LIB}" "${ANDROID_LIB}")
+
+target_compile_definitions(levi_voice_chat PRIVATE MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
 
 target_compile_options(levi_voice_chat PRIVATE
   -Wall -Wextra -Wpedantic
@@ -80,22 +85,23 @@ target_compile_options(levi_voice_chat PRIVATE
 
 set(VOICE_PACKAGE_ID "levi_voice_chat")
 set(VOICE_PACKAGE_VERSION "0.1.0")
-set(PACKAGE_STAGE "\${CMAKE_BINARY_DIR}/package/\${VOICE_PACKAGE_ID}")
-set(VOICE_LEVIPACK "\${CMAKE_BINARY_DIR}/levi-voice-chat-\${VOICE_PACKAGE_VERSION}-arm64-v8a.levipack")
+set(PACKAGE_STAGE "${CMAKE_BINARY_DIR}/package/${VOICE_PACKAGE_ID}")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/package")
+set(VOICE_LEVIPACK "${CMAKE_BINARY_DIR}/levi-voice-chat-${VOICE_PACKAGE_VERSION}-arm64-v8a.levipack")
 
 add_custom_command(
-  OUTPUT "\${VOICE_LEVIPACK}"
-  COMMAND "\${CMAKE_COMMAND}" -E rm -rf "\${PACKAGE_STAGE}"
-  COMMAND "\${CMAKE_COMMAND}" -E make_directory "\${PACKAGE_STAGE}/config"
-  COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_LIST_DIR}/manifest.json" "\${PACKAGE_STAGE}/manifest.json"
-  COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_LIST_DIR}/config/config.json" "\${PACKAGE_STAGE}/config/config.json"
-  COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json" "\${PACKAGE_STAGE}/config/config.schema.json"
-  COMMAND "\${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:levi_voice_chat>" "\${PACKAGE_STAGE}/liblevi_voice_chat.so"
-  COMMAND "\${CMAKE_COMMAND}" -E tar cfv "\${VOICE_LEVIPACK}" --format=zip "\${VOICE_PACKAGE_ID}"
-  WORKING_DIRECTORY "\${CMAKE_BINARY_DIR}/package"
-  DEPENDS levi_voice_chat "\${CMAKE_CURRENT_LIST_DIR}/manifest.json"
-          "\${CMAKE_CURRENT_LIST_DIR}/config/config.json"
-          "\${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json"
+  OUTPUT "${VOICE_LEVIPACK}"
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${PACKAGE_STAGE}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${PACKAGE_STAGE}/config"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/manifest.json" "${PACKAGE_STAGE}/manifest.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.json" "${PACKAGE_STAGE}/config/config.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json" "${PACKAGE_STAGE}/config/config.schema.json"
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:levi_voice_chat>" "${PACKAGE_STAGE}/liblevi_voice_chat.so"
+  COMMAND "${CMAKE_COMMAND}" -E tar cfv "${VOICE_LEVIPACK}" --format=zip "${VOICE_PACKAGE_ID}"
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/package"
+  DEPENDS levi_voice_chat "${CMAKE_CURRENT_LIST_DIR}/manifest.json"
+          "${CMAKE_CURRENT_LIST_DIR}/config/config.json"
+          "${CMAKE_CURRENT_LIST_DIR}/config/config.schema.json"
   COMMENT "Packaging Android ARM64 Levi Voice Chat"
   VERBATIM)
-add_custom_target(levi_package DEPENDS "\${VOICE_LEVIPACK}")
+add_custom_target(levi_package DEPENDS "${VOICE_LEVIPACK}")
