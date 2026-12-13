@@ -1,5 +1,6 @@
 {
-  "version": 2,
+  "version": 3,
+  "muteHotkey": 41,
   "serverHost": "",
   "serverPort": "443",
   "certificateSha256": "",

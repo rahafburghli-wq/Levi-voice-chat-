@@ -4,7 +4,8 @@
   "description": "Only microphone access and appearance preferences are stored here.",
   "type": "object",
   "properties": {
-    "version": { "type": "integer", "const": 2 },
+    "version": { "type": "integer", "const": 3 },
+    "muteHotkey": { "type": "integer", "minimum": 0, "maximum": 300, "default": 41 },
     "serverHost": { "type": "string" },
     "serverPort": { "type": "string", "default": "443" },
     "certificateSha256": { "type": "string" },
@@ -13,6 +14,6 @@
     "joinGroupName": { "type": "string" },
     "menuAppearance": { "type": "string", "enum": ["comfortable", "compact", "high_contrast"], "default": "comfortable" }
   },
-  "required": ["version", "serverHost", "serverPort", "certificateSha256", "nickname", "createGroupName", "joinGroupName", "menuAppearance"],
+  "required": ["version", "muteHotkey", "serverHost", "serverPort", "certificateSha256", "nickname", "createGroupName", "joinGroupName", "menuAppearance"],
   "additionalProperties": false
 }

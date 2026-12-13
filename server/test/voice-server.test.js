@@ -76,6 +76,7 @@ test("TLS group relay creates groups, joins only existing groups, relays voice, 
   assert.equal(firstJoin.created, true);
   assert.equal(firstJoin.count, 1);
   assert.equal(firstJoin.maxUsers, 10);
+  assert.deepEqual(firstJoin.members, [{ nickname: "Player1", muted: false }]);
 
   const duplicateCreator = await connect(url);
   sockets.push(duplicateCreator);
@@ -91,10 +92,30 @@ test("TLS group relay creates groups, joins only existing groups, relays voice, 
 
   const second = await connect(url);
   sockets.push(second);
+  const firstRosterWithSecond = waitForMessage(first, message =>
+    message.type === "members" &&
+    message.members?.some(member => member.nickname === "Player2"));
   const secondJoin = await join(second, "raid team", "correct-horse-battery", "Player2");
   assert.equal(secondJoin.type, "joined");
   assert.equal(secondJoin.count, 2);
   assert.equal(secondJoin.created, false);
+  assert.deepEqual(secondJoin.members, [
+    { nickname: "Player1", muted: false },
+    { nickname: "Player2", muted: false }
+  ]);
+  await firstRosterWithSecond;
+  const mutedUpdate = waitForMessage(first, message =>
+    message.type === "members" &&
+    message.members?.some(member => member.nickname === "Player2" && member.muted === true));
+  second.send(JSON.stringify({ type: "member_state", muted: true }));
+  const mutedRoster = await mutedUpdate;
+  assert.equal(mutedRoster.members.find(member => member.nickname === "Player2").muted, true);
+  const unmutedUpdate = waitForMessage(first, message =>
+    message.type === "members" &&
+    message.members?.some(member => member.nickname === "Player2" && member.muted === false));
+  second.send(JSON.stringify({ type: "member_state", muted: false }));
+  const unmutedRoster = await unmutedUpdate;
+  assert.equal(unmutedRoster.members.find(member => member.nickname === "Player2").muted, false);
 
   const relayed = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("No voice packet was relayed")), 2000);

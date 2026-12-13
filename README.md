@@ -1,4 +1,4 @@
-# Levi Voice Chat 0.2.1
+# Levi Voice Chat 0.3.0
 
 **Password-protected group voice chat for Minecraft Bedrock on LeviLauncher Android.**
 
@@ -20,19 +20,24 @@ Group names are case-insensitive. Passwords are held in memory by the client and
 
 ### Voice Chat Settings
 
-Settings contains only:
+Settings contains:
 - **Microphone** — check whether LeviLauncher can open the Android microphone. The check opens and immediately closes an input stream; it does not record. When access is blocked, Android Settings instructions are shown.
 - **Appearance** — choose Comfortable, Compact, or High Contrast HUD button styling.
+- **Controls** — choose the keyboard shortcut for the mute toggle (default: M).
 
 Group names, passwords, relay details, and join/create actions are not placed in Voice Chat Settings.
 
-The VC HUD button opens the Mod Menu. Hold PTT to speak and tap M to mute or unmute.
+Two in-game touchscreen buttons are available:
+- **MUTE** — a toggle. When active, your microphone is muted and no voice packets are sent. When inactive, your microphone is unmuted and voice is sent to the group. The configured keyboard shortcut operates this same toggle.
+- **GROUP** — opens the group menu directly on the live member list. It shows each member's selected nickname and whether their microphone is muted or unmuted.
+
+You do not need to hold a push-to-talk button; when connected and unmuted, the microphone is live.
 
 ## Voice and security
 
 - Android microphone capture and speaker playback using AAudio.
 - Opus voice at 48 kHz mono with 20 ms frames.
-- Hold-to-talk and mute controls.
+- A single mute toggle: unmuted members send live microphone audio; muted members send no voice packets.
 - TLS WebSocket transport with a pinned SHA-256 server-certificate fingerprint.
 - Group passwords stored by the server as salted scrypt hashes.
 - A server-enforced maximum of **10 connected members per group**.

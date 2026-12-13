@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build-arm64/package/levi_voice_chat/liblevi_voice_chat.so"
-          PACK="build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack"
+          PACK="build-arm64/levi-voice-chat-0.3.0-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/voice-elf.txt
@@ -110,15 +110,15 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Levi Voice Chat"
               assert manifest["entry"] == "liblevi_voice_chat.so"
-              assert manifest["version"] == "0.2.1"
+              assert manifest["version"] == "0.3.0"
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
       - name: Upload .levipack build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Levi-Voice-Chat-0.2.1-Android-ARM64
-          path: build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack
+          name: Levi-Voice-Chat-0.3.0-Android-ARM64
+          path: build-arm64/levi-voice-chat-0.3.0-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 30
 
@@ -152,16 +152,18 @@ jobs:
             Android ARM64 LeviPack for Minecraft Bedrock 1.26.70 / LeviLauncher.
 
             Features in this development build:
-            - Dedicated Create Group and Join Group tabs
+            - Dedicated Create Group, Join Group, Server, and Group Members tabs
+            - Two touchscreen HUD buttons: MUTE toggle and GROUP menu
+            - Configurable Android keyboard shortcut for the same MUTE toggle (default M)
+            - Live group roster showing each nickname and muted/unmuted status
+            - Open-microphone audio while unmuted; no audio packets are sent while muted
             - Opus mono voice at 48 kHz / 20 ms frames
-            - Separate Settings module containing microphone-permission checking and menu appearance
-            - Styled VC, mute, and push-to-talk HUD controls
+            - Microphone permission checking and HUD appearance settings
             - TLS WebSocket with SHA-256 certificate pinning
             - Server-enforced limit of 10 members per group
-            - Settings contains no group names or passwords
             - No proximity audio or player-position tracking
 
             A separately hosted Levi Voice Chat relay server is required. See the server README and native mod README for setup details.
 
             This is a development release. It has passed CI build checks only; it has not yet been verified on a physical Android device.
-          files: build-arm64/levi-voice-chat-0.2.1-arm64-v8a.levipack
+          files: build-arm64/levi-voice-chat-0.3.0-arm64-v8a.levipack

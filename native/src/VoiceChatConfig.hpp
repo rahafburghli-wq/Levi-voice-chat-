@@ -6,7 +6,8 @@
 
 namespace levivoice {
 struct VoiceChatConfig {
-  int version = 2;
+  int version = 3;
+  int muteHotkey = 41;
   std::string serverHost = "";
   std::string serverPort = "443";
   std::string certificateSha256 = "";
@@ -25,6 +26,8 @@ template <> struct Schema<levivoice::VoiceChatConfig> {
   static constexpr FieldSchema field(std::string_view name) {
     if (name == "version")
       return {"Version", "Config schema version.", std::nullopt, std::nullopt, true};
+    if (name == "muteHotkey")
+      return {"Mute hotkey", "Android keyboard key used to toggle microphone mute.", 0, 300, false};
     if (name == "serverHost")
       return {"Voice server host", "Stored connection endpoint for the group menu.",
               std::nullopt, std::nullopt, false};

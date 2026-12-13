@@ -117,7 +117,10 @@ function createVoiceServer(options = {}) {
   }
 
   function memberList(room) {
-    return [...room.clients].map(client => client.voiceNickname);
+    return [...room.clients].map(client => ({
+      nickname: client.voiceNickname,
+      muted: Boolean(client.voiceMuted)
+    }));
   }
 
   function broadcastMembers(room) {
@@ -185,6 +188,7 @@ function createVoiceServer(options = {}) {
     client.voiceRoom = room;
     client.voiceId = crypto.randomBytes(16);
     client.voiceNickname = nickname;
+    client.voiceMuted = false;
     client.voiceWindowStarted = Date.now();
     client.voiceWindowCount = 0;
     room.clients.add(client);
@@ -205,6 +209,7 @@ function createVoiceServer(options = {}) {
     client.voiceRoom = null;
     client.voiceId = null;
     client.voiceNickname = null;
+    client.voiceMuted = false;
     client.voiceWindowStarted = Date.now();
     client.voiceWindowCount = 0;
 
@@ -257,6 +262,12 @@ function createVoiceServer(options = {}) {
       if (payload.type === "leave") {
         detach(client);
         client.close(1000, "left-group");
+      } else if (payload.type === "member_state") {
+        if (typeof payload.muted !== "boolean") {
+          return reject(client, "invalid-member-state", "Mute state must be true or false.");
+        }
+        client.voiceMuted = payload.muted;
+        broadcastMembers(client.voiceRoom);
       } else {
         reject(client, "unsupported-message", "Unsupported control message.");
       }

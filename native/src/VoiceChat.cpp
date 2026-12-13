@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <poll.h>
@@ -45,8 +46,8 @@ constexpr char kLogTag[] = "LeviVoiceChat";
 constexpr char kModuleId[] = "levi_voice_chat.groups";
 constexpr char kSettingsModuleId[] = "levi_voice_chat.settings";
 constexpr char kOpenMenuButton[] = "levi_voice_chat.open_menu";
+constexpr char kMembersButton[] = "levi_voice_chat.members";
 constexpr char kMuteButton[] = "levi_voice_chat.mute";
-constexpr char kPttButton[] = "levi_voice_chat.ptt";
 constexpr int kSampleRate = 48000;
 constexpr int kFrameSamples = 960; // 20 ms at 48 kHz
 constexpr int kMaxOpusBytes = 1275;
@@ -615,9 +616,20 @@ private:
   }
 };
 
+struct VoiceMember { std::string nickname; bool muted = false; };
+
 class VoiceClient {
 public:
   ~VoiceClient() { stop(); }
+
+  void setRosterChangedCallback(std::function<void()> callback) {
+    std::lock_guard lock(mMembersMutex);
+    mRosterChanged = std::move(callback);
+  }
+  std::vector<VoiceMember> membersSnapshot() const {
+    std::lock_guard lock(mMembersMutex);
+    return mMembers;
+  }
 
   void start(ServerSettings settings, std::string password, std::string action) {
     stop();
@@ -632,8 +644,6 @@ public:
       return;
     }
     mStop = false;
-    mMuted = false;
-    mPtt = false;
     if (action != "create" && action != "join") {
       logError("Unknown group action.");
       return;
@@ -644,6 +654,7 @@ public:
       run(settings, password, action);
       mConnected = false;
       mAudio.stop();
+      clearMembers();
       logInfo("Voice session ended.");
     });
   }
@@ -654,19 +665,54 @@ public:
       mThread.join();
     mConnected = false;
     mAudio.stop();
+    clearMembers();
   }
 
   void setMuted(bool muted) { mMuted = muted; }
-  void setPtt(bool pressed) { mPtt = pressed; }
   bool connected() const { return mConnected.load(); }
 
 private:
   std::atomic_bool mStop{false};
   std::atomic_bool mConnected{false};
   std::atomic_bool mMuted{false};
-  std::atomic_bool mPtt{false};
   std::thread mThread;
   AudioEngine mAudio;
+  mutable std::mutex mMembersMutex;
+  std::vector<VoiceMember> mMembers;
+  std::function<void()> mRosterChanged;
+
+  void updateMembers(const json &message) {
+    std::vector<VoiceMember> next;
+    if (message.contains("members") && message["members"].is_array()) {
+      for (const auto &entry : message["members"]) {
+        VoiceMember member;
+        if (entry.is_object()) {
+          member.nickname = entry.value("nickname", std::string{});
+          member.muted = entry.value("muted", false);
+        } else if (entry.is_string()) member.nickname = entry.get<std::string>();
+        if (!member.nickname.empty()) next.push_back(std::move(member));
+      }
+    }
+    std::function<void()> callback;
+    {
+      std::lock_guard lock(mMembersMutex);
+      mMembers = std::move(next);
+      callback = mRosterChanged;
+    }
+    if (callback) callback();
+  }
+
+  void clearMembers() {
+    std::function<void()> callback;
+    bool changed = false;
+    {
+      std::lock_guard lock(mMembersMutex);
+      changed = !mMembers.empty();
+      mMembers.clear();
+      callback = mRosterChanged;
+    }
+    if (changed && callback) callback();
+  }
 
   void run(const ServerSettings &settings, const std::string &password,
            const std::string &action) {
@@ -707,13 +753,14 @@ private:
     auto lastMix = lastSend;
     bool joined = false;
     bool audioStarted = false;
+    std::optional<bool> lastAnnouncedMute;
 
     while (!mStop.load()) {
       const auto now = std::chrono::steady_clock::now();
 
       if (joined && audioStarted && now - lastSend >= 20ms) {
         lastSend = now;
-        if (!mPtt.load() || mMuted.load()) {
+        if (mMuted.load()) {
           mAudio.clearCapture();
         } else if (mAudio.popCapture(captured)) {
           const int bytes = opus_encode(encoder, captured.data(), kFrameSamples,
@@ -728,6 +775,15 @@ private:
               break;
             }
           }
+        }
+      }
+
+      if (joined && audioStarted) {
+        const bool muted = mMuted.load();
+        if (!lastAnnouncedMute || *lastAnnouncedMute != muted) {
+          const json state = {{"type", "member_state"}, {"muted", muted}};
+          if (!socket.sendText(state.dump())) { logError("Could not update microphone mute status."); break; }
+          lastAnnouncedMute = muted;
         }
       }
 
@@ -771,6 +827,7 @@ private:
               const int count = message.value("count", 0);
               logInfo("Joined group '%s' (%d/10 members).",
                       settings.groupName.c_str(), count);
+              updateMembers(message);
               audioStarted = mAudio.start();
               if (!audioStarted) {
                 logError("Audio could not start. Allow microphone permission for LeviLauncher in Android settings.");
@@ -779,6 +836,7 @@ private:
             }
           } else if (type == "members") {
             logInfo("Group member count: %d/10", message.value("count", 0));
+            updateMembers(message);
           } else if (type == "error") {
             const std::string reason = message.value("message", "Voice server error");
             logError("Group join failed: %s", reason.c_str());
@@ -812,6 +870,7 @@ private:
 
     mStop = true;
     if (joined) socket.sendText(R"({"type":"leave"})");
+    clearMembers();
     for (auto &[id, decoder] : decoders) {
       (void)id;
       opus_decoder_destroy(decoder);
@@ -842,12 +901,12 @@ public:
     }
 
     auto &config = mConfigFile->value();
-    if (config.version < 2) {
-      config.version = 2;
-      if (!mConfigFile->save()) {
-        getSelf().getLogger().warn("Could not migrate Levi Voice Chat settings.");
-      }
+    if (config.version < 3) {
+      config.version = 3;
+      if (config.muteHotkey < 0 || config.muteHotkey > 300) config.muteHotkey = 41;
+      if (!mConfigFile->save()) getSelf().getLogger().warn("Could not migrate Levi Voice Chat settings.");
     }
+    if (config.muteHotkey < 0 || config.muteHotkey > 300) config.muteHotkey = 41;
     mMenuAppearance = config.menuAppearance;
     if (mMenuAppearance != "comfortable" &&
         mMenuAppearance != "compact" &&
@@ -859,6 +918,7 @@ public:
   }
 
   bool enable() {
+    mClient.setRosterChangedCallback([this]() { refreshGroupSchema(); });
     const auto config = configSnapshot();
 
     const bool groupsRegistered =
@@ -981,8 +1041,13 @@ private:
   json buildGroupSchema(const levivoice::VoiceChatConfig &config) const {
     json schema = {
       {"version", 2},
-      {"default_category", "create"},
+      {"default_category", "members"},
       {"categories", json::array({
+        {
+          {"id", "members"},
+          {"title", "Group Members"},
+          {"description", "See everyone currently connected and their microphone mute status."}
+        },
         {
           {"id", "create"},
           {"title", "Create Group"},
@@ -1001,6 +1066,24 @@ private:
       })},
       {"nodes", json::array()}
     };
+
+    const auto members = mClient.membersSnapshot();
+    if (members.empty()) {
+      schema["nodes"].push_back(infoNode("members_empty", "members",
+          "No active group", "Create a group or join one to see its members here."));
+    } else {
+      schema["nodes"].push_back(infoNode("members_count", "members",
+          "Group members (" + std::to_string(members.size()) + "/10)",
+          "Names and microphone mute status update while you are connected."));
+      for (std::size_t index = 0; index < members.size(); ++index) {
+        const auto &member = members[index];
+        const std::string title = member.nickname +
+            (member.nickname == config.nickname ? " (You)" : "");
+        const std::string status = member.muted ? "MICROPHONE MUTED" : "MICROPHONE UNMUTED";
+        schema["nodes"].push_back(infoNode("member_" + std::to_string(index),
+            "members", title, status));
+      }
+    }
 
     // Create Group contains only the fields and action needed to create a room.
     schema["nodes"].push_back(sectionNode("create_group_details", "create",
@@ -1060,6 +1143,11 @@ private:
           {"id", "appearance"},
           {"title", "Appearance"},
           {"description", "Choose the look of the Levi Voice Chat HUD buttons."}
+        },
+        {
+          {"id", "controls"},
+          {"title", "Controls"},
+          {"description", "Configure the keyboard shortcut for the mute toggle."}
         }
       })},
       {"nodes", json::array()}
@@ -1102,67 +1190,64 @@ private:
     schema["nodes"].push_back(appearance);
     schema["nodes"].push_back(infoNode("appearance_help", "appearance",
         "Menu layout",
-        "Create Group and Join Group are separate tabs in the Voice Chat Groups menu. These settings do not contain group names or passwords."));
+        "Create Group, Join Group, Server, and Group Members each have their own tab. These settings do not contain group names or passwords."));
+    schema["nodes"].push_back(json{
+      {"id", "mute_hotkey"}, {"key", "muteHotkey"}, {"category", "controls"},
+      {"section", "Microphone controls"}, {"title", "Mute / unmute hotkey"},
+      {"description", "Press a key to toggle the same mute button shown on the touchscreen. Default: M."},
+      {"type", "keybind"}, {"default_value", std::to_string(config.muteHotkey)},
+      {"current_value", std::to_string(config.muteHotkey)}
+    });
+    schema["nodes"].push_back(infoNode("controls_help", "controls",
+        "One shared toggle",
+        "Tapping the MUTE HUD button or pressing its assigned keyboard key changes the same mute state."));
     return schema;
   }
 
   bool registerHudButtons() {
     unregisterHudButtons();
-    std::uint32_t normal = 0xFF1F2937;
-    std::uint32_t active = 0xFF2563EB;
-    std::uint32_t border = 0xFF60A5FA;
+    const auto config = configSnapshot();
+    std::uint32_t normal = 0xFF12352A, mutedActive = 0xFF7F1D1D, border = 0xFF4ADE80;
     const std::uint32_t text = 0xFFFFFFFF;
     float scale = 1.0f;
+    if (mMenuAppearance == "compact") { normal = 0xFF102B22; mutedActive = 0xFF671919; border = 0xFF34D399; scale = 0.9f; }
+    else if (mMenuAppearance == "high_contrast") { normal = 0xFF101010; mutedActive = 0xFF8B0000; border = 0xFFFFFFFF; scale = 1.08f; }
 
-    if (mMenuAppearance == "compact") {
-      normal = 0xFF12352A;
-      active = 0xFF0F766E;
-      border = 0xFF34D399;
-      scale = 0.88f;
-    } else if (mMenuAppearance == "high_contrast") {
-      normal = 0xFF101010;
-      active = 0xFF005FCC;
-      border = 0xFFFFFFFF;
-      scale = 1.08f;
-    }
-
-    const bool openRegistered =
-        pl::modmenu::ButtonBuilder(kOpenMenuButton, "Open Voice Chat Groups")
-          .moduleId(kModuleId).modId(getSelf().getId()).label("VC")
-          .behavior(pl::modmenu::ButtonBehavior::Click)
-          .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
-          .sizeScale(1.0f, scale).onEvent(onButtonEvent).registerButton();
+    const std::string microphoneIcon =
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z'/></svg>";
+    const std::string mutedMicrophoneIcon =
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z'/><path d='M3 3l18 18' stroke='#FFFFFF' stroke-width='2.5' stroke-linecap='round'/></svg>";
+    const std::string groupIcon =
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M16 11a3 3 0 1 0-2.8-4 5 5 0 0 1 0 8A3 3 0 0 0 16 11zM8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.7 0-8 1.35-8 4v2h11v-2c0-1.6.95-2.85 2.45-3.7A16 16 0 0 0 8 13zm8 .1c-.45 0-.94.03-1.43.09C16.05 14.15 17 15.4 17 17v2h7v-2c0-2.65-5.3-3.9-8-3.9z'/></svg>";
 
     const bool muteRegistered =
-        openRegistered &&
-        pl::modmenu::ButtonBuilder(kMuteButton, "Levi Voice Mute")
-          .moduleId(kModuleId).modId(getSelf().getId()).label("M")
+        pl::modmenu::ButtonBuilder(kMuteButton, "Mute / Unmute Microphone")
+          .moduleId(kModuleId).modId(getSelf().getId()).label("MUTE")
+          .androidKeyCode(config.muteHotkey)
           .behavior(pl::modmenu::ButtonBehavior::Toggle)
           .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
-          .sizeScale(0.9f, scale).onEvent(onButtonEvent).registerButton();
+          .styleColors(normal, mutedActive, border).textColor(text).activeTextColor(text)
+          .svgIcon(microphoneIcon, false).activeSvgIcon(mutedMicrophoneIcon)
+          .sizeScale(1.35f, scale).onEvent(onButtonEvent).registerButton();
 
-    const bool pttRegistered =
-        muteRegistered &&
-        pl::modmenu::ButtonBuilder(kPttButton, "Levi Voice Push To Talk")
-          .moduleId(kModuleId).modId(getSelf().getId()).label("PTT")
-          .behavior(pl::modmenu::ButtonBehavior::Hold)
+    const bool membersRegistered = muteRegistered &&
+        pl::modmenu::ButtonBuilder(kMembersButton, "Open Group Chat and Members")
+          .moduleId(kModuleId).modId(getSelf().getId()).label("GROUP")
+          .behavior(pl::modmenu::ButtonBehavior::Click)
           .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-          .styleColors(normal, active, border).textColor(text).activeTextColor(text)
-          .sizeScale(1.15f, scale).onEvent(onButtonEvent).registerButton();
+          .styleColors(normal, mutedActive, border).textColor(text).activeTextColor(text)
+          .svgIcon(groupIcon, false).sizeScale(1.35f, scale)
+          .onEvent(onButtonEvent).registerButton();
 
-    if (!openRegistered || !muteRegistered || !pttRegistered) {
-      unregisterHudButtons();
-      return false;
-    }
+    if (!muteRegistered || !membersRegistered) { unregisterHudButtons(); return false; }
     return true;
   }
 
   void unregisterHudButtons() {
     pl::modmenu::unregisterButton(kOpenMenuButton);
+    pl::modmenu::unregisterButton(kMembersButton);
     pl::modmenu::unregisterButton(kMuteButton);
-    pl::modmenu::unregisterButton(kPttButton);
+    pl::modmenu::unregisterButton("levi_voice_chat.ptt");
   }
 
   static void onModuleToggle(std::string_view id, bool enabled) {
@@ -1267,32 +1352,42 @@ private:
     }
 
     if (key == "menuAppearance") {
-      if (value != "comfortable" && value != "compact" && value != "high_contrast")
-        return;
+      if (value != "comfortable" && value != "compact" && value != "high_contrast") return;
       mMenuAppearance = value;
       {
         std::lock_guard lock(mConfigMutex);
         if (!mConfigFile) return;
         mConfigFile->value().menuAppearance = mMenuAppearance;
-        if (!mConfigFile->save())
-          getSelf().getLogger().warn("Could not save Voice Chat appearance setting.");
+        if (!mConfigFile->save()) getSelf().getLogger().warn("Could not save Voice Chat appearance setting.");
       }
       registerHudButtons();
+      return;
+    }
+    if (key == "muteHotkey") {
+      int keyCode = -1;
+      try { keyCode = std::stoi(std::string(value)); }
+      catch (...) { logWarn("Ignoring invalid mute hotkey value."); return; }
+      if (keyCode < 0 || keyCode > 300) { logWarn("Ignoring invalid Android key code."); return; }
+      {
+        std::lock_guard lock(mConfigMutex);
+        if (!mConfigFile) return;
+        mConfigFile->value().muteHotkey = keyCode;
+        if (!mConfigFile->save()) getSelf().getLogger().warn("Could not save the mute hotkey.");
+      }
+      registerHudButtons();
+      logInfo("Mute hotkey updated to Android key code %d.", keyCode);
     }
   }
 
   void handleButtonEvent(std::string_view id, pl::modmenu::ButtonEvent event,
                          float value) {
-    if (id == kOpenMenuButton && event == pl::modmenu::ButtonEvent::Click) {
+    if ((id == kOpenMenuButton || id == kMembersButton) &&
+        event == pl::modmenu::ButtonEvent::Click) {
       pl::modmenu::requestOpenMenu();
-    } else if (id == kMuteButton &&
-               event == pl::modmenu::ButtonEvent::StateChanged) {
-      mClient.setMuted(value > 0.5f);
-      logInfo("Microphone %s.", value > 0.5f ? "muted" : "unmuted");
-    } else if (id == kPttButton && event == pl::modmenu::ButtonEvent::Down) {
-      mClient.setPtt(true);
-    } else if (id == kPttButton && event == pl::modmenu::ButtonEvent::Up) {
-      mClient.setPtt(false);
+    } else if (id == kMuteButton && event == pl::modmenu::ButtonEvent::StateChanged) {
+      const bool muted = value > 0.5f;
+      mClient.setMuted(muted);
+      logInfo("Microphone %s.", muted ? "muted" : "unmuted");
     }
   }
 

@@ -13,8 +13,8 @@ Deploy a relay server using the server README. You need its hostname, TLS port, 
 ## 2. Open the group menu
 
 1. Import the Android .levipack and enable **Voice Chat Groups**.
-2. Tap the **VC** HUD button to open the Mod Menu.
-3. Open **Voice Chat Groups**. It has three purpose-specific tabs: **Create Group**, **Join Group**, and **Server**.
+2. Tap the **GROUP** touchscreen HUD button to open the group menu.
+3. The **Group Members** tab opens first and shows each connected member's nickname and microphone status. The other tabs are **Create Group**, **Join Group**, and **Server**.
 
 ### Create Group tab
 
@@ -30,16 +30,19 @@ Enter the relay hostname, TLS port, certificate SHA-256 fingerprint, and your ni
 
 ## 3. Use voice chat
 
-- Hold **PTT** to speak.
-- Tap **M** to mute or unmute.
-- Tap **VC** to open the Mod Menu. Open the **Server** tab and use **Leave Voice Group** when finished.
+- Tap **MUTE** once to mute. The button stays toggled while muted.
+- Tap **MUTE** again to unmute. While unmuted, your microphone sends live audio to the group.
+- Press the configured keyboard key to toggle the same mute state. The default is **M**; change it under **Voice Chat Settings → Controls**.
+- Tap **GROUP** to see all connected nicknames and whether each member is muted or unmuted.
+- To disconnect, open **GROUP → Server → Leave Voice Group**.
 
 ## 4. Voice Chat Settings
 
-The separate **Voice Chat Settings** module has only two categories:
+The separate **Voice Chat Settings** module has three categories:
 
 - **Microphone** — press **Check Microphone Permission**. It opens and immediately closes an input stream to check Android access; it does not record. If permission is blocked, go to Android Settings → Apps → LeviLauncher → Permissions → Microphone, allow it, and check again.
-- **Appearance** — choose Comfortable, Compact, or High Contrast. This changes the VC, Mute, and PTT HUD button styling.
+- **Appearance** — choose Comfortable, Compact, or High Contrast. This changes the MUTE and GROUP HUD button styling.
+- **Controls** — assign the keyboard shortcut for the MUTE toggle. The default is M. The keyboard shortcut and touchscreen button operate the same toggle state.
 
 No group names, group passwords, relay connection fields, or create/join controls appear under Voice Chat Settings.
 
