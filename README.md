@@ -21,7 +21,7 @@ Levi Voice Chat is an Android ARM64 native mod for Bedrock 1.26.70. It uses a se
 
 - Minecraft Bedrock **1.26.70**.
 - Android device with **ARM64 / arm64-v8a**.
-- LeviLauncher Android with native-mod support.
+- LeviLauncher Android **v1.7.3** is the intended launcher target for this release. Native loading and gameplay still require real-device verification.
 - Internet access to a separately hosted Levi Voice Chat relay.
 - Microphone permission and an audio output device.
 
