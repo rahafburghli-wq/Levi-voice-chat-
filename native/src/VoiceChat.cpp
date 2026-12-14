@@ -14,6 +14,7 @@
 #include <opus.h>
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
+#include <pl/Input.hpp>
 #include <pl/ModMenuConfig.hpp>
 
 #include <algorithm>
@@ -73,33 +74,91 @@ void logError(const char *fmt, ...) {
   va_end(args);
 }
 
-bool microphonePermissionIsGranted() {
-  AAudioStreamBuilder *builder = nullptr;
-  const aaudio_result_t builderResult = AAudio_createStreamBuilder(&builder);
-  if (builderResult != AAUDIO_OK || builder == nullptr) {
-    logWarn("Could not create microphone permission check stream: %s",
-            AAudio_convertResultToText(builderResult));
-    return false;
+enum class MicPermissionResult {
+  Granted,
+  Requested,
+  Denied,
+  Unavailable
+};
+
+// Request RECORD_AUDIO from the currently running Minecraft Activity. Android
+// displays its native permission dialog without closing the game.
+MicPermissionResult checkOrRequestMicrophonePermission(JavaVM *vm, bool request) {
+  if (!vm) return MicPermissionResult::Unavailable;
+
+  JNIEnv *env = nullptr;
+  bool attached = false;
+  const jint vmStatus = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+  if (vmStatus == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return MicPermissionResult::Unavailable;
+#else
+    if (vm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr) != JNI_OK)
+      return MicPermissionResult::Unavailable;
+#endif
+    attached = true;
+  } else if (vmStatus != JNI_OK) {
+    return MicPermissionResult::Unavailable;
   }
 
-  AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
-  AAudioStreamBuilder_setSampleRate(builder, kSampleRate);
-  AAudioStreamBuilder_setChannelCount(builder, 1);
-  AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
-  AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+  MicPermissionResult result = MicPermissionResult::Unavailable;
+  jclass stateClass = env->FindClass("org/levimc/launcher/core/minecraft/MinecraftActivityState");
+  jobject activity = nullptr;
+  jclass activityClass = nullptr;
+  jclass stringClass = nullptr;
+  jstring permission = nullptr;
+  jobjectArray permissions = nullptr;
 
-  AAudioStream *stream = nullptr;
-  const aaudio_result_t result = AAudioStreamBuilder_openStream(builder, &stream);
-  AAudioStreamBuilder_delete(builder);
-  if (result != AAUDIO_OK || stream == nullptr) {
-    logWarn("Microphone permission check failed: %s", AAudio_convertResultToText(result));
-    if (stream) AAudioStream_close(stream);
-    return false;
+  if (stateClass && !env->ExceptionCheck()) {
+    const jmethodID getActivity = env->GetStaticMethodID(
+        stateClass, "getCurrentActivity", "()Landroid/app/Activity;");
+    if (getActivity && !env->ExceptionCheck()) {
+      activity = env->CallStaticObjectMethod(stateClass, getActivity);
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        activity = nullptr;
+      }
+    }
   }
 
-  // Opening and immediately closing the stream checks permission without recording.
-  AAudioStream_close(stream);
-  return true;
+  if (activity) {
+    activityClass = env->GetObjectClass(activity);
+    const jmethodID checkPermission = activityClass
+        ? env->GetMethodID(activityClass, "checkSelfPermission", "(Ljava/lang/String;)I")
+        : nullptr;
+    permission = env->NewStringUTF("android.permission.RECORD_AUDIO");
+    if (checkPermission && permission && !env->ExceptionCheck()) {
+      const jint granted = env->CallIntMethod(activity, checkPermission, permission);
+      if (!env->ExceptionCheck()) {
+        if (granted == 0) {
+          result = MicPermissionResult::Granted;
+        } else if (!request) {
+          result = MicPermissionResult::Denied;
+        } else {
+          const jmethodID requestPermissions = env->GetMethodID(
+              activityClass, "requestPermissions", "([Ljava/lang/String;I)V");
+          stringClass = env->FindClass("java/lang/String");
+          if (requestPermissions && stringClass && !env->ExceptionCheck()) {
+            permissions = env->NewObjectArray(1, stringClass, permission);
+            if (permissions && !env->ExceptionCheck()) {
+              env->CallVoidMethod(activity, requestPermissions, permissions, 0x4C56);
+              if (!env->ExceptionCheck()) result = MicPermissionResult::Requested;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (permissions) env->DeleteLocalRef(permissions);
+  if (permission) env->DeleteLocalRef(permission);
+  if (stringClass) env->DeleteLocalRef(stringClass);
+  if (activityClass) env->DeleteLocalRef(activityClass);
+  if (activity) env->DeleteLocalRef(activity);
+  if (stateClass) env->DeleteLocalRef(stateClass);
+  if (attached) vm->DetachCurrentThread();
+  return result;
 }
 
 bool validHexFingerprint(std::string_view value) {
@@ -918,26 +977,26 @@ public:
   }
 
   bool enable() {
+    mUiEnabled = true;
     mClient.setRosterChangedCallback([this]() {
-      refreshGroupSchema();
-      refreshRosterOverlay();
+      refreshGroupMenu();
     });
-    const auto config = configSnapshot();
 
+    const auto config = configSnapshot();
     const bool groupsRegistered =
         pl::modmenu::ModuleBuilder(kModuleId, "Voice Chat Groups")
           .modId(getSelf().getId())
-          .description("Create a private group or join an existing one. The two tabs are separate from Settings.")
+          .description("Open the separate in-game group menu with the GROUP HUD button.")
           .defaultEnabled(true)
+          .hideInHudEditor(true)
           .onToggle(onModuleToggle)
-          .onConfigChanged(onGroupConfigChanged)
           .registerModule();
 
     const bool settingsRegistered =
         groupsRegistered &&
         pl::modmenu::ModuleBuilder(kSettingsModuleId, "Voice Chat Settings")
           .modId(getSelf().getId())
-          .description("Microphone permission and menu appearance only.")
+          .description("Microphone permission, HUD appearance, and mute controls.")
           .defaultEnabled(true)
           .onConfigChanged(onSettingsConfigChanged)
           .registerModule();
@@ -945,49 +1004,68 @@ public:
     if (!groupsRegistered || !settingsRegistered) {
       logError("Failed to register Levi Voice Chat menus.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
-    if (!pl::modmenu::setConfigSchemaJson(kModuleId, buildGroupSchema(config).dump())) {
-      logError("Failed to register Create Group / Join Group tabs.");
-      unregisterUi();
-      return false;
-    }
     if (!pl::modmenu::setConfigSchemaJson(kSettingsModuleId, buildSettingsSchema(config).dump())) {
       logError("Failed to register Voice Chat Settings.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
     if (!registerHudButtons()) {
       logError("Failed to register Levi Voice Chat HUD buttons.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
-    logInfo("Voice Chat Groups menu registered with Create Group and Join Group tabs.");
+    registerInputCallbacks();
+    logInfo("Voice Chat enabled. Tap GROUP in-game to open Create / Join / Members / Server.");
     return true;
   }
 
   bool disable() {
+    mUiEnabled = false;
     mClient.stop();
-    setRosterVisible(false);
+    setGroupMenuVisible(false);
     unregisterUi();
     return true;
   }
 
   bool unload() {
+    mUiEnabled = false;
     mClient.stop();
-    setRosterVisible(false);
+    setGroupMenuVisible(false);
     unregisterUi();
+    {
+      std::lock_guard lock(mUiMutex);
+      mCreatePassword.clear();
+      mJoinPassword.clear();
+      mEditingField = InputField::None;
+      mHitTargets.clear();
+    }
     std::lock_guard lock(mConfigMutex);
-    mCreatePassword.clear();
-    mJoinPassword.clear();
     mConfigFile.reset();
     return true;
   }
 
 private:
+  enum class GroupPage : int { Create = 0, Join = 1, Members = 2, Server = 3 };
+  enum class InputField : int {
+    None, CreateName, CreatePassword, JoinName, JoinPassword,
+    ServerHost, ServerPort, ServerFingerprint, Nickname
+  };
+  struct HitTarget {
+    float x{};
+    float y{};
+    float w{};
+    float h{};
+    std::string action;
+  };
+
   ll::mod::NativeMod &mSelf;
   std::mutex mConfigMutex;
   std::optional<pl::config::ConfigFile<levivoice::VoiceChatConfig>> mConfigFile;
@@ -995,7 +1073,13 @@ private:
   std::string mJoinPassword;
   std::string mMicStatus = "Not checked";
   std::string mMenuAppearance = "comfortable";
-  std::atomic_bool mRosterVisible{false};
+  std::atomic_bool mGroupMenuVisible{false};
+  std::atomic_bool mUiEnabled{false};
+  std::atomic_bool mInputCallbacksRegistered{false};
+  std::atomic_int mGroupPage{static_cast<int>(GroupPage::Create)};
+  std::mutex mUiMutex;
+  InputField mEditingField = InputField::None;
+  std::vector<HitTarget> mHitTargets;
   VoiceClient mClient;
 
   levivoice::VoiceChatConfig configSnapshot() {
@@ -1165,7 +1249,7 @@ private:
           ? "LeviLauncher can open the microphone. You are ready to use voice chat."
           : (mMicStatus == "Not allowed"
               ? "Microphone access was blocked. Allow it in Android Settings, then check again."
-              : "Press Check Microphone to verify permission. This check opens and immediately closes an input stream; it does not record audio.");
+              : "Press Check Microphone. If access is missing, Android shows its microphone permission dialog over the running game.");
 
     schema["nodes"].push_back(infoNode("microphone_status", "microphone",
         statusTitle, statusDescription));
@@ -1174,7 +1258,7 @@ private:
         "Verify that Android allows LeviLauncher to open the microphone.", "check"));
     schema["nodes"].push_back(infoNode("microphone_help", "microphone",
         "Need to allow it?",
-        "Open Android Settings → Apps → LeviLauncher → Permissions → Microphone, choose Allow, return here, and press Check again."));
+        "The Android permission dialog appears over Minecraft. If Android has permanently blocked requests, open LeviLauncher app permissions in Android Settings and allow Microphone."));
 
     json appearance = {
       {"id", "menu_appearance"},
@@ -1260,13 +1344,8 @@ private:
     if (id == kModuleId && !enabled) {
       auto &self = instance();
       self.mClient.stop();
-      self.setRosterVisible(false);
+      self.setGroupMenuVisible(false);
     }
-  }
-
-  static void onGroupConfigChanged(std::string_view id, std::string_view key,
-                                   std::string_view value) {
-    if (id == kModuleId) instance().handleGroupConfigChanged(key, value);
   }
 
   static void onSettingsConfigChanged(std::string_view id, std::string_view key,
@@ -1317,6 +1396,16 @@ private:
   }
 
   void startGroup(bool create) {
+    const MicPermissionResult permission =
+        checkOrRequestMicrophonePermission(mSelf.getJavaVM(), true);
+    if (permission != MicPermissionResult::Granted) {
+      updateMicrophoneStatus(permission);
+      logWarn("Allow LeviLauncher microphone permission, then tap Create or Join again.");
+      refreshGroupMenu();
+      return;
+    }
+    updateMicrophoneStatus(MicPermissionResult::Granted);
+
     ServerSettings settings;
     std::string password;
     {
@@ -1328,7 +1417,10 @@ private:
       settings.certificateSha256 = config.certificateSha256;
       settings.nickname = config.nickname;
       settings.groupName = create ? config.createGroupName : config.joinGroupName;
-      password = create ? mCreatePassword : mJoinPassword;
+      {
+        std::lock_guard uiLock(mUiMutex);
+        password = create ? mCreatePassword : mJoinPassword;
+      }
     }
 
     if (mClient.connected()) {
@@ -1337,22 +1429,20 @@ private:
     }
     mClient.start(std::move(settings), std::move(password), create ? "create" : "join");
     {
-      std::lock_guard lock(mConfigMutex);
+      std::lock_guard lock(mUiMutex);
       if (create) mCreatePassword.clear();
       else mJoinPassword.clear();
     }
-    refreshGroupSchema();
+    refreshGroupMenu();
   }
 
   void handleSettingsConfigChanged(std::string_view key, std::string_view value) {
     if (key == "checkMicrophonePermission" && value == "check") {
-      mMicStatus = microphonePermissionIsGranted() ? "Allowed" : "Not allowed";
-      if (mMicStatus == "Allowed") {
-        logInfo("Microphone permission is available.");
-      } else {
-        logWarn("Microphone access is not available. Allow microphone permission for LeviLauncher in Android settings.");
-      }
+      const MicPermissionResult permission =
+          checkOrRequestMicrophonePermission(mSelf.getJavaVM(), true);
+      updateMicrophoneStatus(permission);
       refreshSettingsSchema();
+      refreshGroupMenu();
       return;
     }
 
