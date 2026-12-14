@@ -941,10 +941,10 @@ private:
               const int count = message.value("count", 0);
               logInfo("Joined group '%s' (%d/10 members).",
                       settings.groupName.c_str(), count);
-              publishStatus(action == "create" ? "GROUP CREATED!" : "JOINED GROUP!",
-                            "Connected to \"" + settings.groupName +
-                                "\". Open Members to see who's here.",
-                            GroupStatusLevel::Success);
+              publishStatus("GROUP CALL ACTIVE",
+                             "You are now in the live call for \"" + settings.groupName +
+                                 "\". Use MUTE to silence your microphone.",
+                             GroupStatusLevel::Success);
               updateMembers(message);
               audioStarted = mAudio.start();
               if (!audioStarted) {
@@ -1511,8 +1511,8 @@ private:
 
     if (mClient.active()) {
       logWarn("Leave the current group or wait for the connection attempt to finish.");
-      setGroupStatus(mClient.connected() ? "ALREADY IN A GROUP" : "REQUEST ALREADY IN PROGRESS",
-                     "Leave the current group or wait for the current request to finish.",
+      setGroupStatus(mClient.connected() ? "ALREADY IN A CALL" : "CONNECTING TO GROUP CALL",
+                     "Leave your current group call before switching groups.",
                      GroupStatusLevel::Error);
       return;
     }
@@ -1750,7 +1750,7 @@ private:
     addText(panelX + 22.0f, panelY + 43.0f, 26.0f,
             0xFFF3F7FB, "VOICE CHAT");
     addText(panelX + 22.0f, panelY + 60.0f, 13.0f,
-            0xFF95A9BA, mClient.connected() ? "CONNECTED TO A GROUP" : "CREATE OR JOIN A GROUP");
+            0xFF95A9BA, mClient.connected() ? "GROUP CALL ACTIVE" : (mClient.active() ? "CONNECTING TO GROUP CALL" : "NOT IN A CALL"));
     addButton(panelX + panelWidth - 62.0f, panelY + 14.0f,
               42.0f, 40.0f, "X", false, "close", 0xFF56323A);
 
@@ -1775,10 +1775,10 @@ private:
                         ? "" : std::string(createPassword.size(), '*'),
                     "Blank = public group", "field:create_password");
       y += 12.0f;
-      addButton(contentX, y, contentW, 54.0f, "CREATE GROUP & CONNECT",
+      addButton(contentX, y, contentW, 54.0f, "CREATE GROUP & START CALL",
                 false, "create", 0xFF1F6549);
       addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
-              "Public groups can be joined by name. Passwords need 8–128 characters.");
+              "Creating the group starts its live call automatically.");
       addStatusCard(y + 100.0f);
     } else if (page == GroupPage::Join) {
       float y = bodyY + 2.0f;
@@ -1789,10 +1789,10 @@ private:
                         ? "" : std::string(joinPassword.size(), '*'),
                     "Blank = public group", "field:join_password");
       y += 12.0f;
-      addButton(contentX, y, contentW, 54.0f, "JOIN GROUP",
+      addButton(contentX, y, contentW, 54.0f, "JOIN GROUP & START CALL",
                 false, "join", 0xFF245B80);
       addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
-              "Join only works for an existing group. Protected groups need their password.");
+              "Joining starts the live call automatically. Passwords are needed only for protected groups.");
       addStatusCard(y + 100.0f);
     } else if (page == GroupPage::Members) {
       const auto members = mClient.membersSnapshot();
@@ -1802,12 +1802,12 @@ private:
       const float rowH = std::min(46.0f, available / 10.0f);
       if (members.empty()) {
         addText(contentX + 4.0f, listY + 34.0f, 20.0f, 0xFFEAF0F5,
-                mClient.connected() ? "Waiting for group members..." : "You are not in a group.");
+                mClient.connected() ? "Call connected. Waiting for members..." : "You're not in a call.");
         addText(contentX + 4.0f, listY + 64.0f, 15.0f, 0xFF9DADBC,
-                "Use CREATE or JOIN to connect to a voice group.");
+                "Create or join a group to enter its call automatically.");
       } else {
         addText(contentX + 4.0f, listY + 18.0f, 15.0f, 0xFF9DADBC,
-                "GROUP MEMBERS  ·  " + std::to_string(members.size()) + "/10");
+                "LIVE CALL MEMBERS  ·  " + std::to_string(members.size()) + "/10");
         for (std::size_t index = 0; index < members.size() && index < 10; ++index) {
           const auto &member = members[index];
           const float rowY = listY + 28.0f + static_cast<float>(index) * rowH;
@@ -1833,7 +1833,7 @@ private:
         }
       }
       addButton(contentX, bottomY - 52.0f, contentW, 48.0f,
-                "LEAVE VOICE GROUP", false, "leave", 0xFF63313A);
+                "END CALL & LEAVE GROUP", false, "leave", 0xFF63313A);
     } else {
       float y = bodyY + 2.0f;
       addText(contentX + 4.0f, y + 14.0f, 15.0f, 0xFF8FE0B6,
@@ -1863,7 +1863,7 @@ private:
       addButton(contentX, buttonsY, halfW, 48.0f,
                 "CHECK MIC", false, "mic_check", 0xFF245B80);
       addButton(contentX + halfW + buttonGap, buttonsY, halfW, 48.0f,
-                "LEAVE GROUP", false, "leave", 0xFF63313A);
+                "END CALL", false, "leave", 0xFF63313A);
     }
 
     addText(panelX + panelWidth * 0.5f, panelY + panelHeight - 18.0f,
