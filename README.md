@@ -41,7 +41,7 @@ Tap **GROUP** while in a world to open the panel. Its tabs have separate purpose
 - **Create:** choose a unique group name and optionally set a password. Blank means public.
 - **Join:** join an existing group by name; enter a password only when the group is protected.
 - **Members:** view the live roster and leave the current group.
-- **Server:** configure the shared relay host, TLS port, certificate fingerprint, and nickname. This tab also includes **Check Mic**.
+- **Server:** configure the separate voice-chat relay host, TLS port, certificate fingerprint, and nickname. This is **not your Minecraft world server**; everyone in the voice group must use the same relay details. The tab also includes **Check Mic**.
 
 Tap **X** or tap outside the panel to close it. Taps on empty panel areas, labels, and helper text are ignored so they do not dismiss the menu. Tap a field to open the Android keyboard. Password characters are masked in the panel.
 
