@@ -1,6 +1,6 @@
-# Levi Voice Chat 0.3.3-beta.3
+# Levi Voice Chat 0.3.3-beta.4
 
-**Group voice chat for Minecraft Bedrock on LeviLauncher Android.** Create public or password-protected voice groups, talk with up to 10 players, and manage the group from a native in-game panel.
+**Always-on group calls for Minecraft Bedrock on LeviLauncher Android.** Create public or password-protected voice groups and talk with up to 10 players. Creating or joining a group automatically puts you in its live voice call—there is no separate call button, ringing, or accept step.
 
 Levi Voice Chat is an Android ARM64 native mod for Bedrock 1.26.70. It uses a separately hosted TLS WebSocket relay. It has no proximity audio and does not track Minecraft player positions.
 
@@ -11,7 +11,8 @@ Levi Voice Chat is an Android ARM64 native mod for Bedrock 1.26.70. It uses a se
 - Password characters are masked in the in-game panel; group passwords are held in client memory only and are not written to the config file.
 - Server-enforced maximum of **10 connected members per group**.
 - Refined **MUTE** and **GROUP** HUD buttons. MUTE has a clear muted appearance.
-- Live group roster showing each member's nickname and microphone status.
+- Live group-call roster showing each member's nickname and microphone status.
+- **Automatic calls:** successfully creating or joining a group immediately connects you to the shared live call. MUTE only silences your microphone; leaving the group ends the call.
 - Configurable keyboard shortcut for MUTE (default: **M**).
 - Open microphone while unmuted; muted clients send no voice packets.
 - Opus mono voice at 48 kHz with 20 ms frames.
@@ -40,15 +41,15 @@ Tap **GROUP** while in a world to open the panel. Its tabs have separate purpose
 
 - **Create:** choose a unique group name and optionally set a password. Blank means public.
 - **Join:** join an existing group by name; enter a password only when the group is protected.
-- **Members:** view the live roster and leave the current group.
+- **Members:** view everyone in the live call and choose **End Call & Leave Group**.
 - **Server:** configure the separate voice-chat relay host, TLS port, certificate fingerprint, and nickname. This is **not your Minecraft world server**; everyone in the voice group must use the same relay details. The tab also includes **Check Mic**.
 
 Tap **X** or tap outside the panel to close it. Taps on empty panel areas, labels, and helper text are ignored so they do not dismiss the menu. Tap a field to open the Android keyboard. Password characters are masked in the panel.
 
 ## In-game controls
 
-- **MUTE:** toggles your microphone. Active means muted; inactive means unmuted.
-- **GROUP:** opens the in-game group panel.
+- **MUTE:** toggles only your microphone. You stay in the group call while muted.
+- **GROUP:** opens the in-game group panel. When you successfully create or join a group, the voice call starts automatically.
 - **Keyboard shortcut:** defaults to **M** and toggles the same mute state.
 
 ## Voice Chat Settings
@@ -66,7 +67,7 @@ A separately hosted relay is required; the mod does not host a voice server insi
 ## Compatibility and limitations
 
 - Android ARM64 only; there is no Windows, LeviLamina, or mcpack build.
-- Voice is group-based, not proximity-based. Players do not need to be near each other in Minecraft.
+- Voice is group-based, not proximity-based. Every connected member of a group is in the same live call, regardless of where they are in Minecraft. There is no separate call invitation or accept step.
 - Maximum 10 connected members per group.
 - A public group can be joined by anyone who knows its name; a protected group requires its password.
 - A relay server must be hosted and maintained separately.

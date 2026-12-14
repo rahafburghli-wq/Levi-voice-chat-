@@ -122,14 +122,14 @@ jobs:
                   assert manifest["type"] == "preload-native"
                   assert manifest["name"] == "Levi Voice Chat"
                   assert manifest["entry"] == "liblevi_voice_chat.so"
-                  assert manifest["version"] == "0.3.3-beta.3"
+                  assert manifest["version"] == "0.3.3-beta.4"
                   assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
       - name: Upload both Android package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Levi-Voice-Chat-0.3.3-beta.3-Android-ARM64
+          name: Levi-Voice-Chat-0.3.3-beta.4-Android-ARM64
           path: |
             build-arm64/LeviVoiceChat.mcmod
             build-arm64/LeviVoiceChat.levipack
@@ -165,6 +165,7 @@ jobs:
           body: |
             Android ARM64 builds for Minecraft Bedrock 1.26.70 / LeviLauncher.
 
+            - Creating or joining a group automatically starts the shared live group call; MUTE only silences your microphone, and leaving ends the call.
             - Public groups can be created and joined with the group name only.
             - Passwords are optional; protected groups use 8–128 characters.
             - Native in-game GROUP panel with separate Create, Join, Members, and Server tabs.
@@ -190,8 +191,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[catalog-release]')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.3-beta.3
-          name: Levi Voice Chat v0.3.3-beta.3
+          tag_name: v0.3.3-beta.4
+          name: Levi Voice Chat v0.3.3-beta.4
           target_commitish: main
           prerelease: true
           make_latest: false
@@ -202,7 +203,9 @@ jobs:
 
             Public groups may be joined by group name alone. Protected groups require their 8–128 character password.
 
-            Create / Join now show progress and a server-confirmed result in the panel. **GROUP CREATED!** appears only after the relay accepts the create request; errors are displayed in the panel. The Server tab now explains that it configures the separate voice-chat relay, not the Minecraft world server.
+            Creating or joining a group automatically starts its shared live voice call. There is no separate call button, ringing, or accept step. MUTE only silences your microphone; leaving the group ends the call.
+            
+            Create / Join show progress and a server-confirmed result in the panel. The Server tab explains that it configures the separate voice-chat relay, not the Minecraft world server.
 
             Fixed panel touch handling: taps on non-interactive areas inside the panel no longer close it; the close button and outside taps still dismiss it.
 
