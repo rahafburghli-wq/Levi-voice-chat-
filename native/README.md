@@ -24,7 +24,7 @@ Tap the group-name field and enter a unique name. The password is optional:
 - Leave it blank for a **public group**. Anyone who knows the group name can join.
 - Enter 8–128 characters to make it password-protected.
 
-Press **Create Group & Connect**. The relay reserves the name if it is unused.
+Press **Create Group & Connect**. The panel first shows **CREATING GROUP...** and then displays **GROUP CREATED!** only after the relay confirms that the group was accepted. If the relay rejects the request or the connection fails, the panel shows the reason so the button never looks silently unresponsive.
 
 ### Join Group tab
 
