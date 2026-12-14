@@ -14,6 +14,7 @@
 #include <opus.h>
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
+#include <pl/Input.hpp>
 #include <pl/ModMenuConfig.hpp>
 
 #include <algorithm>
@@ -73,33 +74,91 @@ void logError(const char *fmt, ...) {
   va_end(args);
 }
 
-bool microphonePermissionIsGranted() {
-  AAudioStreamBuilder *builder = nullptr;
-  const aaudio_result_t builderResult = AAudio_createStreamBuilder(&builder);
-  if (builderResult != AAUDIO_OK || builder == nullptr) {
-    logWarn("Could not create microphone permission check stream: %s",
-            AAudio_convertResultToText(builderResult));
-    return false;
+enum class MicPermissionResult {
+  Granted,
+  Requested,
+  Denied,
+  Unavailable
+};
+
+// Request RECORD_AUDIO from the currently running Minecraft Activity. Android
+// displays its native permission dialog without closing the game.
+MicPermissionResult checkOrRequestMicrophonePermission(JavaVM *vm, bool request) {
+  if (!vm) return MicPermissionResult::Unavailable;
+
+  JNIEnv *env = nullptr;
+  bool attached = false;
+  const jint vmStatus = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+  if (vmStatus == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return MicPermissionResult::Unavailable;
+#else
+    if (vm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr) != JNI_OK)
+      return MicPermissionResult::Unavailable;
+#endif
+    attached = true;
+  } else if (vmStatus != JNI_OK) {
+    return MicPermissionResult::Unavailable;
   }
 
-  AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
-  AAudioStreamBuilder_setSampleRate(builder, kSampleRate);
-  AAudioStreamBuilder_setChannelCount(builder, 1);
-  AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
-  AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+  MicPermissionResult result = MicPermissionResult::Unavailable;
+  jclass stateClass = env->FindClass("org/levimc/launcher/core/minecraft/MinecraftActivityState");
+  jobject activity = nullptr;
+  jclass activityClass = nullptr;
+  jclass stringClass = nullptr;
+  jstring permission = nullptr;
+  jobjectArray permissions = nullptr;
 
-  AAudioStream *stream = nullptr;
-  const aaudio_result_t result = AAudioStreamBuilder_openStream(builder, &stream);
-  AAudioStreamBuilder_delete(builder);
-  if (result != AAUDIO_OK || stream == nullptr) {
-    logWarn("Microphone permission check failed: %s", AAudio_convertResultToText(result));
-    if (stream) AAudioStream_close(stream);
-    return false;
+  if (stateClass && !env->ExceptionCheck()) {
+    const jmethodID getActivity = env->GetStaticMethodID(
+        stateClass, "getCurrentActivity", "()Landroid/app/Activity;");
+    if (getActivity && !env->ExceptionCheck()) {
+      activity = env->CallStaticObjectMethod(stateClass, getActivity);
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        activity = nullptr;
+      }
+    }
   }
 
-  // Opening and immediately closing the stream checks permission without recording.
-  AAudioStream_close(stream);
-  return true;
+  if (activity) {
+    activityClass = env->GetObjectClass(activity);
+    const jmethodID checkPermission = activityClass
+        ? env->GetMethodID(activityClass, "checkSelfPermission", "(Ljava/lang/String;)I")
+        : nullptr;
+    permission = env->NewStringUTF("android.permission.RECORD_AUDIO");
+    if (checkPermission && permission && !env->ExceptionCheck()) {
+      const jint granted = env->CallIntMethod(activity, checkPermission, permission);
+      if (!env->ExceptionCheck()) {
+        if (granted == 0) {
+          result = MicPermissionResult::Granted;
+        } else if (!request) {
+          result = MicPermissionResult::Denied;
+        } else {
+          const jmethodID requestPermissions = env->GetMethodID(
+              activityClass, "requestPermissions", "([Ljava/lang/String;I)V");
+          stringClass = env->FindClass("java/lang/String");
+          if (requestPermissions && stringClass && !env->ExceptionCheck()) {
+            permissions = env->NewObjectArray(1, stringClass, permission);
+            if (permissions && !env->ExceptionCheck()) {
+              env->CallVoidMethod(activity, requestPermissions, permissions, 0x4C56);
+              if (!env->ExceptionCheck()) result = MicPermissionResult::Requested;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (permissions) env->DeleteLocalRef(permissions);
+  if (permission) env->DeleteLocalRef(permission);
+  if (stringClass) env->DeleteLocalRef(stringClass);
+  if (activityClass) env->DeleteLocalRef(activityClass);
+  if (activity) env->DeleteLocalRef(activity);
+  if (stateClass) env->DeleteLocalRef(stateClass);
+  if (attached) vm->DetachCurrentThread();
+  return result;
 }
 
 bool validHexFingerprint(std::string_view value) {
@@ -918,26 +977,26 @@ public:
   }
 
   bool enable() {
+    mUiEnabled = true;
     mClient.setRosterChangedCallback([this]() {
-      refreshGroupSchema();
-      refreshRosterOverlay();
+      refreshGroupMenu();
     });
-    const auto config = configSnapshot();
 
+    const auto config = configSnapshot();
     const bool groupsRegistered =
         pl::modmenu::ModuleBuilder(kModuleId, "Voice Chat Groups")
           .modId(getSelf().getId())
-          .description("Create a private group or join an existing one. The two tabs are separate from Settings.")
+          .description("Open the separate in-game group menu with the GROUP HUD button.")
           .defaultEnabled(true)
+          .hideInHudEditor(true)
           .onToggle(onModuleToggle)
-          .onConfigChanged(onGroupConfigChanged)
           .registerModule();
 
     const bool settingsRegistered =
         groupsRegistered &&
         pl::modmenu::ModuleBuilder(kSettingsModuleId, "Voice Chat Settings")
           .modId(getSelf().getId())
-          .description("Microphone permission and menu appearance only.")
+          .description("Microphone permission, HUD appearance, and mute controls.")
           .defaultEnabled(true)
           .onConfigChanged(onSettingsConfigChanged)
           .registerModule();
@@ -945,49 +1004,68 @@ public:
     if (!groupsRegistered || !settingsRegistered) {
       logError("Failed to register Levi Voice Chat menus.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
-    if (!pl::modmenu::setConfigSchemaJson(kModuleId, buildGroupSchema(config).dump())) {
-      logError("Failed to register Create Group / Join Group tabs.");
-      unregisterUi();
-      return false;
-    }
     if (!pl::modmenu::setConfigSchemaJson(kSettingsModuleId, buildSettingsSchema(config).dump())) {
       logError("Failed to register Voice Chat Settings.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
     if (!registerHudButtons()) {
       logError("Failed to register Levi Voice Chat HUD buttons.");
       unregisterUi();
+      mUiEnabled = false;
       return false;
     }
 
-    logInfo("Voice Chat Groups menu registered with Create Group and Join Group tabs.");
+    registerInputCallbacks();
+    logInfo("Voice Chat enabled. Tap GROUP in-game to open Create / Join / Members / Server.");
     return true;
   }
 
   bool disable() {
+    mUiEnabled = false;
     mClient.stop();
-    setRosterVisible(false);
+    setGroupMenuVisible(false);
     unregisterUi();
     return true;
   }
 
   bool unload() {
+    mUiEnabled = false;
     mClient.stop();
-    setRosterVisible(false);
+    setGroupMenuVisible(false);
     unregisterUi();
+    {
+      std::lock_guard lock(mUiMutex);
+      mCreatePassword.clear();
+      mJoinPassword.clear();
+      mEditingField = InputField::None;
+      mHitTargets.clear();
+    }
     std::lock_guard lock(mConfigMutex);
-    mCreatePassword.clear();
-    mJoinPassword.clear();
     mConfigFile.reset();
     return true;
   }
 
 private:
+  enum class GroupPage : int { Create = 0, Join = 1, Members = 2, Server = 3 };
+  enum class InputField : int {
+    None, CreateName, CreatePassword, JoinName, JoinPassword,
+    ServerHost, ServerPort, ServerFingerprint, Nickname
+  };
+  struct HitTarget {
+    float x{};
+    float y{};
+    float w{};
+    float h{};
+    std::string action;
+  };
+
   ll::mod::NativeMod &mSelf;
   std::mutex mConfigMutex;
   std::optional<pl::config::ConfigFile<levivoice::VoiceChatConfig>> mConfigFile;
@@ -995,7 +1073,13 @@ private:
   std::string mJoinPassword;
   std::string mMicStatus = "Not checked";
   std::string mMenuAppearance = "comfortable";
-  std::atomic_bool mRosterVisible{false};
+  std::atomic_bool mGroupMenuVisible{false};
+  std::atomic_bool mUiEnabled{false};
+  std::atomic_bool mInputCallbacksRegistered{false};
+  std::atomic_int mGroupPage{static_cast<int>(GroupPage::Create)};
+  std::mutex mUiMutex;
+  InputField mEditingField = InputField::None;
+  std::vector<HitTarget> mHitTargets;
   VoiceClient mClient;
 
   levivoice::VoiceChatConfig configSnapshot() {
@@ -1165,7 +1249,7 @@ private:
           ? "LeviLauncher can open the microphone. You are ready to use voice chat."
           : (mMicStatus == "Not allowed"
               ? "Microphone access was blocked. Allow it in Android Settings, then check again."
-              : "Press Check Microphone to verify permission. This check opens and immediately closes an input stream; it does not record audio.");
+              : "Press Check Microphone. If access is missing, Android shows its microphone permission dialog over the running game.");
 
     schema["nodes"].push_back(infoNode("microphone_status", "microphone",
         statusTitle, statusDescription));
@@ -1174,7 +1258,7 @@ private:
         "Verify that Android allows LeviLauncher to open the microphone.", "check"));
     schema["nodes"].push_back(infoNode("microphone_help", "microphone",
         "Need to allow it?",
-        "Open Android Settings → Apps → LeviLauncher → Permissions → Microphone, choose Allow, return here, and press Check again."));
+        "The Android permission dialog appears over Minecraft. If Android has permanently blocked requests, open LeviLauncher app permissions in Android Settings and allow Microphone."));
 
     json appearance = {
       {"id", "menu_appearance"},
@@ -1213,18 +1297,16 @@ private:
   bool registerHudButtons() {
     unregisterHudButtons();
     const auto config = configSnapshot();
-    std::uint32_t normal = 0xFF12352A, mutedActive = 0xFF7F1D1D, border = 0xFF4ADE80;
-    const std::uint32_t text = 0xFFFFFFFF;
     float scale = 1.0f;
-    if (mMenuAppearance == "compact") { normal = 0xFF102B22; mutedActive = 0xFF671919; border = 0xFF34D399; scale = 0.9f; }
-    else if (mMenuAppearance == "high_contrast") { normal = 0xFF101010; mutedActive = 0xFF8B0000; border = 0xFFFFFFFF; scale = 1.08f; }
+    if (mMenuAppearance == "compact") scale = 0.92f;
+    else if (mMenuAppearance == "high_contrast") scale = 1.08f;
 
     const std::string microphoneIcon =
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z'/></svg>";
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6.1 6.93V21h1.8v-3.07A7 7 0 0 0 19 11z'/><path fill='#FFFFFF' d='M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z'/></svg>";
     const std::string mutedMicrophoneIcon =
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z'/><path d='M3 3l18 18' stroke='#FFFFFF' stroke-width='2.5' stroke-linecap='round'/></svg>";
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6.1 6.93V21h1.8V17.93A7 7 0 0 0 19 11z'/><path d='M3 3l18 18' stroke='#FFFFFF' stroke-width='2.2' stroke-linecap='round'/></svg>";
     const std::string groupIcon =
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M16 11a3 3 0 1 0-2.8-4 5 5 0 0 1 0 8A3 3 0 0 0 16 11zM8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.7 0-8 1.35-8 4v2h11v-2c0-1.6.95-2.85 2.45-3.7A16 16 0 0 0 8 13zm8 .1c-.45 0-.94.03-1.43.09C16.05 14.15 17 15.4 17 17v2h7v-2c0-2.65-5.3-3.9-8-3.9z'/></svg>";
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#FFFFFF' d='M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7-1a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM9 13c-3.2 0-7 1.6-7 4v3h13v-3c0-2.4-3-4-6-4zm7-1c-.5 0-1 .04-1.5.12 1.4.86 2.5 2.2 2.5 3.88v4h5v-3c0-2.8-3.1-5-6-5z'/></svg>";
 
     const bool muteRegistered =
         pl::modmenu::ButtonBuilder(kMuteButton, "Mute / Unmute Microphone")
@@ -1232,20 +1314,27 @@ private:
           .androidKeyCode(config.muteHotkey)
           .behavior(pl::modmenu::ButtonBehavior::Toggle)
           .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-          .styleColors(normal, mutedActive, border).textColor(text).activeTextColor(text)
+          .styleColors(0xFF15382E, 0xFF742B32,
+                       mMenuAppearance == "high_contrast" ? 0xFFFFFFFF : 0xFF55D6A0)
+          .textColor(0xFFF7FFFB).activeTextColor(0xFFFFFFFF)
           .svgIcon(microphoneIcon, false).activeSvgIcon(mutedMicrophoneIcon)
-          .sizeScale(1.35f, scale).onEvent(onButtonEvent).registerButton();
+          .sizeScale(1.52f, scale).onEvent(onButtonEvent).registerButton();
 
-    const bool membersRegistered = muteRegistered &&
-        pl::modmenu::ButtonBuilder(kMembersButton, "Show or Hide Group Members")
+    const bool groupRegistered = muteRegistered &&
+        pl::modmenu::ButtonBuilder(kMembersButton, "Open Voice Chat Groups")
           .moduleId(kModuleId).modId(getSelf().getId()).label("GROUP")
-          .behavior(pl::modmenu::ButtonBehavior::Toggle)
+          .behavior(pl::modmenu::ButtonBehavior::Click)
           .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-          .styleColors(normal, mutedActive, border).textColor(text).activeTextColor(text)
-          .svgIcon(groupIcon, false).sizeScale(1.35f, scale)
+          .styleColors(0xFF1E3045, 0xFF274A68,
+                       mMenuAppearance == "high_contrast" ? 0xFFFFFFFF : 0xFF70B7F5)
+          .textColor(0xFFF4F9FF).activeTextColor(0xFFFFFFFF)
+          .svgIcon(groupIcon, false).sizeScale(1.52f, scale)
           .onEvent(onButtonEvent).registerButton();
 
-    if (!muteRegistered || !membersRegistered) { unregisterHudButtons(); return false; }
+    if (!muteRegistered || !groupRegistered) {
+      unregisterHudButtons();
+      return false;
+    }
     return true;
   }
 
@@ -1260,13 +1349,8 @@ private:
     if (id == kModuleId && !enabled) {
       auto &self = instance();
       self.mClient.stop();
-      self.setRosterVisible(false);
+      self.setGroupMenuVisible(false);
     }
-  }
-
-  static void onGroupConfigChanged(std::string_view id, std::string_view key,
-                                   std::string_view value) {
-    if (id == kModuleId) instance().handleGroupConfigChanged(key, value);
   }
 
   static void onSettingsConfigChanged(std::string_view id, std::string_view key,
@@ -1317,6 +1401,16 @@ private:
   }
 
   void startGroup(bool create) {
+    const MicPermissionResult permission =
+        checkOrRequestMicrophonePermission(mSelf.getJavaVM(), true);
+    if (permission != MicPermissionResult::Granted) {
+      updateMicrophoneStatus(permission);
+      logWarn("Allow LeviLauncher microphone permission, then tap Create or Join again.");
+      refreshGroupMenu();
+      return;
+    }
+    updateMicrophoneStatus(MicPermissionResult::Granted);
+
     ServerSettings settings;
     std::string password;
     {
@@ -1328,7 +1422,10 @@ private:
       settings.certificateSha256 = config.certificateSha256;
       settings.nickname = config.nickname;
       settings.groupName = create ? config.createGroupName : config.joinGroupName;
-      password = create ? mCreatePassword : mJoinPassword;
+      {
+        std::lock_guard uiLock(mUiMutex);
+        password = create ? mCreatePassword : mJoinPassword;
+      }
     }
 
     if (mClient.connected()) {
@@ -1337,22 +1434,20 @@ private:
     }
     mClient.start(std::move(settings), std::move(password), create ? "create" : "join");
     {
-      std::lock_guard lock(mConfigMutex);
+      std::lock_guard lock(mUiMutex);
       if (create) mCreatePassword.clear();
       else mJoinPassword.clear();
     }
-    refreshGroupSchema();
+    refreshGroupMenu();
   }
 
   void handleSettingsConfigChanged(std::string_view key, std::string_view value) {
     if (key == "checkMicrophonePermission" && value == "check") {
-      mMicStatus = microphonePermissionIsGranted() ? "Allowed" : "Not allowed";
-      if (mMicStatus == "Allowed") {
-        logInfo("Microphone permission is available.");
-      } else {
-        logWarn("Microphone access is not available. Allow microphone permission for LeviLauncher in Android settings.");
-      }
+      const MicPermissionResult permission =
+          checkOrRequestMicrophonePermission(mSelf.getJavaVM(), true);
+      updateMicrophoneStatus(permission);
       refreshSettingsSchema();
+      refreshGroupMenu();
       return;
     }
 
@@ -1386,8 +1481,8 @@ private:
 
   void handleButtonEvent(std::string_view id, pl::modmenu::ButtonEvent event,
                          float value) {
-    if (id == kMembersButton && event == pl::modmenu::ButtonEvent::StateChanged) {
-      setRosterVisible(value > 0.5f);
+    if (id == kMembersButton && event == pl::modmenu::ButtonEvent::Click) {
+      setGroupMenuVisible(!mGroupMenuVisible.load());
     } else if (id == kMuteButton && event == pl::modmenu::ButtonEvent::StateChanged) {
       const bool muted = value > 0.5f;
       mClient.setMuted(muted);
@@ -1395,49 +1490,76 @@ private:
     }
   }
 
-  void setRosterVisible(bool visible) {
-    mRosterVisible.store(visible);
-    if (visible) {
-      refreshRosterOverlay();
-    } else {
-      std::vector<pl::modmenu::DrawCommand> empty;
-      pl::modmenu::submitDrawCommands(kModuleId, empty);
-    }
+  void registerInputCallbacks() {
+    if (mInputCallbacksRegistered.exchange(true)) return;
+    pl::input::registerTouchCallback([](const pl::input::TouchEvent &event) {
+      return instance().handleTouchEvent(event);
+    });
+    pl::input::registerTextInputCallback([](const pl::input::TextInputEvent &event) {
+      return instance().handleTextInput(event);
+    });
+    pl::input::registerKeyCallback([](const pl::input::KeyEvent &event) {
+      return instance().handleKeyInput(event);
+    });
   }
 
-  void refreshRosterOverlay() {
-    if (!mRosterVisible.load() || mSelf.isUnloaded()) return;
+  void setGroupMenuVisible(bool visible) {
+    if (!visible) {
+      mGroupMenuVisible = false;
+      {
+        std::lock_guard lock(mUiMutex);
+        mEditingField = InputField::None;
+        mHitTargets.clear();
+      }
+      pl::input::hideKeyboard();
+      std::vector<pl::modmenu::DrawCommand> empty;
+      pl::modmenu::submitDrawCommands(kModuleId, empty);
+      return;
+    }
 
+    if (!mGroupMenuVisible.exchange(true)) {
+      mGroupPage = static_cast<int>(mClient.connected()
+          ? GroupPage::Members : GroupPage::Create);
+    }
+    refreshGroupMenu();
+  }
+
+  void refreshGroupMenu() {
+    if (!mGroupMenuVisible.load() || !mUiEnabled.load() || mSelf.isUnloaded()) return;
     const auto surface = pl::modmenu::getHudSurfaceSize();
     if (surface.width <= 0.0f || surface.height <= 0.0f) return;
 
-    const auto members = mClient.membersSnapshot();
     const float screenWidth = surface.width;
     const float screenHeight = surface.height;
-    const float panelWidth = std::max(240.0f, std::min(660.0f, screenWidth - 32.0f));
-    const float availableRowsHeight = std::max(36.0f, screenHeight * 0.78f - 130.0f);
-
-    std::size_t visibleCount = 0;
-    float rowHeight = 44.0f;
-    if (!members.empty()) {
-      const std::size_t maxRows = std::max<std::size_t>(
-          1, static_cast<std::size_t>(availableRowsHeight / 36.0f));
-      visibleCount = std::min(members.size(), maxRows);
-      rowHeight = std::min(48.0f, availableRowsHeight /
-          static_cast<float>(std::max<std::size_t>(1, visibleCount)));
+    const GroupPage page = static_cast<GroupPage>(mGroupPage.load());
+    const auto config = configSnapshot();
+    std::string createPassword;
+    std::string joinPassword;
+    {
+      std::lock_guard lock(mUiMutex);
+      createPassword = mCreatePassword;
+      joinPassword = mJoinPassword;
     }
 
-    const float headerHeight = 76.0f;
-    const float footerHeight = 54.0f;
-    const float listHeight = members.empty()
-        ? 82.0f
-        : rowHeight * static_cast<float>(visibleCount);
-    const float panelHeight = headerHeight + listHeight + footerHeight;
-    const float panelX = -20000.0f - panelWidth * 0.5f;
-    const float panelY = -20000.0f - panelHeight * 0.5f;
+    const float panelWidth = std::max(280.0f, std::min(760.0f, screenWidth - 36.0f));
+    const float desiredHeight = (page == GroupPage::Server || page == GroupPage::Members)
+        ? 650.0f : 520.0f;
+    const float panelHeight = std::max(390.0f, std::min(desiredHeight, screenHeight - 36.0f));
+    const float panelX = (screenWidth - panelWidth) * 0.5f;
+    const float panelY = (screenHeight - panelHeight) * 0.5f;
+    const float margin = 20.0f;
+    const float contentX = panelX + margin;
+    const float contentW = panelWidth - margin * 2.0f;
+    const float headerBottom = panelY + 68.0f;
+    const float tabsY = headerBottom + 10.0f;
+    const float tabsH = 48.0f;
+    const float bodyY = tabsY + tabsH + 18.0f;
+    const float bottomY = panelY + panelHeight - 58.0f;
 
     std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve(16 + visibleCount * 4);
+    std::vector<HitTarget> targets;
+    commands.reserve(64);
+    targets.reserve(20);
 
     auto addRect = [&](pl::modmenu::DrawCommandType type, float x, float y,
                        float width, float height, std::uint32_t color,
@@ -1466,86 +1588,399 @@ private:
       command.text = std::move(value);
       commands.push_back(std::move(command));
     };
+    auto addHit = [&](float x, float y, float width, float height,
+                      std::string action) {
+      targets.push_back(HitTarget{x, y, width, height, std::move(action)});
+    };
+    auto addButton = [&](float x, float y, float width, float height,
+                         const std::string &label, bool active,
+                         const std::string &action, std::uint32_t color = 0xFF263747) {
+      addRect(pl::modmenu::DrawCommandType::RectFilled, x, y, width, height,
+              active ? 0xFF28664D : color, 10.0f);
+      addRect(pl::modmenu::DrawCommandType::Rect, x, y, width, height,
+              0xFF5A9B7C, 10.0f);
+      addText(x, y, 18.0f, 0xFFF5FAF7, label, width, height);
+      addHit(x, y, width, height, action);
+    };
+    auto addField = [&](float y, const std::string &label,
+                        const std::string &value, const std::string &placeholder,
+                        const std::string &action) {
+      const float fieldH = 68.0f;
+      addText(contentX + 4.0f, y + 18.0f, 15.0f, 0xFFAEBCC8, label);
+      addRect(pl::modmenu::DrawCommandType::RectFilled, contentX, y + 25.0f,
+              contentW, 42.0f, 0xFF172331, 9.0f);
+      addRect(pl::modmenu::DrawCommandType::Rect, contentX, y + 25.0f,
+              contentW, 42.0f, 0xFF3B5368, 9.0f);
+      const std::string shown = value.empty() ? placeholder : value;
+      addText(contentX + 14.0f, y + 52.0f, 17.0f,
+              value.empty() ? 0xFF78899A : 0xFFF1F6FA, shown);
+      addHit(contentX, y + 25.0f, contentW, 42.0f, action);
+      return fieldH;
+    };
 
-    // Dim the game slightly, then draw a centered, native HUD panel.
+    // Dim the world behind a native, touchable group-management panel.
     addRect(pl::modmenu::DrawCommandType::RectFilled, 0.0f, 0.0f,
-        screenWidth, screenHeight, 0x66000000);
+            screenWidth, screenHeight, 0x99060A10);
     addRect(pl::modmenu::DrawCommandType::RectFilled, panelX, panelY,
-        panelWidth, panelHeight, 0xF1111821, 16.0f);
+            panelWidth, panelHeight, 0xF1141E29, 18.0f);
     addRect(pl::modmenu::DrawCommandType::Rect, panelX, panelY,
-        panelWidth, panelHeight, 0xFF4A956C, 16.0f);
+            panelWidth, panelHeight, 0xFF405A70, 18.0f);
     addRect(pl::modmenu::DrawCommandType::RectFilled, panelX + 2.0f,
-        panelY + 2.0f, panelWidth - 4.0f, 5.0f, 0xFF35D477, 3.0f);
-    addRect(pl::modmenu::DrawCommandType::RectFilled, panelX + 2.0f,
-        panelY + 8.0f, panelWidth - 4.0f, headerHeight - 8.0f,
-        0xFF172B23, 12.0f);
+            panelY + 2.0f, panelWidth - 4.0f, 5.0f, 0xFF35C98A, 3.0f);
+    addText(panelX + 22.0f, panelY + 43.0f, 26.0f,
+            0xFFF3F7FB, "VOICE CHAT");
+    addText(panelX + 22.0f, panelY + 60.0f, 13.0f,
+            0xFF95A9BA, mClient.connected() ? "CONNECTED TO A GROUP" : "CREATE OR JOIN A GROUP");
+    addButton(panelX + panelWidth - 62.0f, panelY + 14.0f,
+              42.0f, 40.0f, "X", false, "close", 0xFF56323A);
 
-    addText(panelX + 24.0f, panelY + 39.0f, 27.0f,
-        0xFFF4F7F5, "GROUP MEMBERS");
-    addText(panelX + panelWidth - 24.0f, panelY + 39.0f, 18.0f,
-        0xFF9CE7B7,
-        std::to_string(members.size()) + "/10 ONLINE", -1.0f);
+    const std::array<std::string, 4> tabLabels{"CREATE", "JOIN", "MEMBERS", "SERVER"};
+    const std::array<std::string, 4> tabActions{"tab:create", "tab:join", "tab:members", "tab:server"};
+    const float tabGap = 7.0f;
+    const float tabW = (contentW - tabGap * 3.0f) / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+      const bool active = static_cast<int>(page) == i;
+      const float x = contentX + i * (tabW + tabGap);
+      addButton(x, tabsY, tabW, tabsH, tabLabels[static_cast<std::size_t>(i)],
+                active, tabActions[static_cast<std::size_t>(i)],
+                active ? 0xFF245540 : 0xFF263747);
+    }
 
-    addRect(pl::modmenu::DrawCommandType::RectFilled,
-        panelX + 18.0f, panelY + headerHeight - 2.0f,
-        panelWidth - 36.0f, 2.0f, 0xFF31533F);
-
-    if (members.empty()) {
-      addText(panelX + 26.0f, panelY + headerHeight + 40.0f, 22.0f,
-          0xFFE7EBEF, "You're not connected to a voice group.");
-      addText(panelX + 26.0f, panelY + headerHeight + 66.0f, 17.0f,
-          0xFF9CA8B5, "Create a group or join one to see its members.");
-    } else {
-      for (std::size_t index = 0; index < visibleCount; ++index) {
-        const auto &member = members[index];
-        const float rowY = panelY + headerHeight +
-            static_cast<float>(index) * rowHeight;
-        const std::uint32_t rowColor = (index % 2 == 0)
-            ? 0xFF1A2430 : 0xFF202B37;
-        const std::uint32_t statusColor = member.muted
-            ? 0xFFFF7777 : 0xFF55D98A;
-        const std::string nickname = member.nickname +
-            (member.nickname == configSnapshot().nickname ? "  (YOU)" : "");
-
-        addRect(pl::modmenu::DrawCommandType::RectFilled,
-            panelX + 16.0f, rowY + 3.0f, panelWidth - 32.0f,
-            rowHeight - 6.0f, rowColor, 7.0f);
-
-        pl::modmenu::DrawCommand dot{};
-        dot.type = pl::modmenu::DrawCommandType::CircleFilled;
-        dot.x = panelX + 36.0f;
-        dot.y = rowY + rowHeight * 0.5f;
-        dot.size = 7.0f;
-        dot.color = statusColor;
-        commands.push_back(std::move(dot));
-
-        addText(panelX + 56.0f, rowY + rowHeight * 0.64f,
-            21.0f, 0xFFF1F4F7, nickname);
-        addText(panelX + panelWidth - 30.0f, rowY + rowHeight * 0.64f,
-            17.0f, statusColor, member.muted ? "MUTED" : "UNMUTED", -1.0f);
+    if (page == GroupPage::Create) {
+      float y = bodyY + 2.0f;
+      y += addField(y, "GROUP NAME", config.createGroupName,
+                    "Tap to enter a unique group name", "field:create_name");
+      y += 8.0f;
+      y += addField(y, "OPTIONAL PASSWORD", createPassword.empty()
+                        ? "" : std::string(createPassword.size(), '*'),
+                    "Blank = public group", "field:create_password");
+      y += 12.0f;
+      addButton(contentX, y, contentW, 54.0f, "CREATE GROUP & CONNECT",
+                false, "create", 0xFF1F6549);
+      addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
+              "Public groups can be joined by name. Passwords need 8–128 characters.");
+    } else if (page == GroupPage::Join) {
+      float y = bodyY + 2.0f;
+      y += addField(y, "GROUP NAME", config.joinGroupName,
+                    "Tap to enter the existing group name", "field:join_name");
+      y += 8.0f;
+      y += addField(y, "OPTIONAL PASSWORD", joinPassword.empty()
+                        ? "" : std::string(joinPassword.size(), '*'),
+                    "Blank = public group", "field:join_password");
+      y += 12.0f;
+      addButton(contentX, y, contentW, 54.0f, "JOIN GROUP",
+                false, "join", 0xFF245B80);
+      addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
+              "Join only works for an existing group. Protected groups need their password.");
+    } else if (page == GroupPage::Members) {
+      const auto members = mClient.membersSnapshot();
+      const float listY = bodyY + 2.0f;
+      const float listBottom = bottomY - 62.0f;
+      const float available = std::max(60.0f, listBottom - listY);
+      const float rowH = std::min(46.0f, available / 10.0f);
+      if (members.empty()) {
+        addText(contentX + 4.0f, listY + 34.0f, 20.0f, 0xFFEAF0F5,
+                mClient.connected() ? "Waiting for group members..." : "You are not in a group.");
+        addText(contentX + 4.0f, listY + 64.0f, 15.0f, 0xFF9DADBC,
+                "Use CREATE or JOIN to connect to a voice group.");
+      } else {
+        addText(contentX + 4.0f, listY + 18.0f, 15.0f, 0xFF9DADBC,
+                "GROUP MEMBERS  ·  " + std::to_string(members.size()) + "/10");
+        for (std::size_t index = 0; index < members.size() && index < 10; ++index) {
+          const auto &member = members[index];
+          const float rowY = listY + 28.0f + static_cast<float>(index) * rowH;
+          const bool muted = member.muted;
+          const std::uint32_t rowColor = index % 2 == 0 ? 0xFF1A2938 : 0xFF203141;
+          addRect(pl::modmenu::DrawCommandType::RectFilled,
+                  contentX, rowY, contentW, rowH - 4.0f, rowColor, 8.0f);
+          pl::modmenu::DrawCommand dot{};
+          dot.type = pl::modmenu::DrawCommandType::CircleFilled;
+          dot.x = contentX + 18.0f;
+          dot.y = rowY + (rowH - 4.0f) * 0.5f;
+          dot.size = 6.0f;
+          dot.color = muted ? 0xFFFF7777 : 0xFF51D69A;
+          commands.push_back(std::move(dot));
+          const std::string nickname = member.nickname +
+              (member.nickname == config.nickname ? "  (YOU)" : "");
+          addText(contentX + 36.0f, rowY + (rowH - 4.0f) * 0.5f + 6.0f,
+                  17.0f, 0xFFF1F5F9, nickname);
+          addText(contentX + contentW - 12.0f,
+                  rowY + (rowH - 4.0f) * 0.5f + 5.0f,
+                  14.0f, muted ? 0xFFFF8585 : 0xFF66DDA5,
+                  muted ? "MUTED" : "LIVE", -1.0f);
+        }
       }
+      addButton(contentX, bottomY - 52.0f, contentW, 48.0f,
+                "LEAVE VOICE GROUP", false, "leave", 0xFF63313A);
+    } else {
+      float y = bodyY - 2.0f;
+      y += addField(y, "VOICE SERVER HOST", config.serverHost,
+                    "Enter relay hostname (no https://)", "field:server_host");
+      y += 3.0f;
+      y += addField(y, "TLS PORT", config.serverPort,
+                    "Usually 443", "field:server_port");
+      y += 3.0f;
+      y += addField(y, "CERTIFICATE SHA-256", config.certificateSha256,
+                    "Paste the 64-character certificate fingerprint", "field:server_fingerprint");
+      y += 3.0f;
+      y += addField(y, "YOUR NICKNAME", config.nickname,
+                    "Name shown to group members", "field:nickname");
+      addText(contentX + 4.0f, y + 2.0f, 14.0f,
+              mMicStatus == "Allowed" ? 0xFF66DDA5 : 0xFFFFC078,
+              "MICROPHONE: " + mMicStatus);
+      const float buttonsY = std::min(y + 28.0f, bottomY - 54.0f);
+      const float buttonGap = 8.0f;
+      const float halfW = (contentW - buttonGap) * 0.5f;
+      addButton(contentX, buttonsY, halfW, 48.0f,
+                "CHECK MIC", false, "mic_check", 0xFF245B80);
+      addButton(contentX + halfW + buttonGap, buttonsY, halfW, 48.0f,
+                "LEAVE GROUP", false, "leave", 0xFF63313A);
     }
 
-    const float footerY = panelY + headerHeight + listHeight;
-    addRect(pl::modmenu::DrawCommandType::Line,
-        panelX + 18.0f, footerY, panelWidth - 36.0f, 0.0f,
-        0xFF354454, 0.0f);
-    std::string footer = "Tap GROUP again to close";
-    if (members.size() > visibleCount) {
-      footer = "+" + std::to_string(members.size() - visibleCount) +
-          " more members  |  Tap GROUP again to close";
-    }
-    addText(panelX + panelWidth * 0.5f, panelY + panelHeight - 17.0f,
-        16.0f, 0xFFA9B7C4, std::move(footer), panelWidth - 32.0f, 28.0f);
+    addText(panelX + panelWidth * 0.5f, panelY + panelHeight - 18.0f,
+            14.0f, 0xFF8193A3, "Tap a field to type  ·  Tap X to close",
+            contentW, 24.0f);
 
+    {
+      std::lock_guard lock(mUiMutex);
+      mHitTargets = std::move(targets);
+    }
     pl::modmenu::submitDrawCommands(kModuleId, commands);
   }
 
-  void refreshGroupSchema() {
-    if (!mSelf.isUnloaded()) {
-      const auto config = configSnapshot();
-      pl::modmenu::setConfigSchemaJson(kModuleId, buildGroupSchema(config).dump());
+  void setGroupPage(GroupPage page) {
+    {
+      std::lock_guard lock(mUiMutex);
+      mEditingField = InputField::None;
     }
+    pl::input::hideKeyboard();
+    mGroupPage = static_cast<int>(page);
+    refreshGroupMenu();
+  }
+
+  bool handleTouchEvent(const pl::input::TouchEvent &event) {
+    if (!mUiEnabled.load() || !mGroupMenuVisible.load()) return false;
+    if (event.action != 0) return true;
+
+    std::string action;
+    bool hit = false;
+    {
+      std::lock_guard lock(mUiMutex);
+      for (auto it = mHitTargets.rbegin(); it != mHitTargets.rend(); ++it) {
+        if (event.x >= it->x && event.x <= it->x + it->w &&
+            event.y >= it->y && event.y <= it->y + it->h) {
+          action = it->action;
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) {
+      setGroupMenuVisible(false);
+      return true;
+    }
+
+    if (action == "close") {
+      setGroupMenuVisible(false);
+    } else if (action == "tab:create") {
+      setGroupPage(GroupPage::Create);
+    } else if (action == "tab:join") {
+      setGroupPage(GroupPage::Join);
+    } else if (action == "tab:members") {
+      setGroupPage(GroupPage::Members);
+    } else if (action == "tab:server") {
+      setGroupPage(GroupPage::Server);
+    } else if (action == "field:create_name") {
+      beginEdit(InputField::CreateName);
+    } else if (action == "field:create_password") {
+      beginEdit(InputField::CreatePassword);
+    } else if (action == "field:join_name") {
+      beginEdit(InputField::JoinName);
+    } else if (action == "field:join_password") {
+      beginEdit(InputField::JoinPassword);
+    } else if (action == "field:server_host") {
+      beginEdit(InputField::ServerHost);
+    } else if (action == "field:server_port") {
+      beginEdit(InputField::ServerPort);
+    } else if (action == "field:server_fingerprint") {
+      beginEdit(InputField::ServerFingerprint);
+    } else if (action == "field:nickname") {
+      beginEdit(InputField::Nickname);
+    } else if (action == "create") {
+      startGroup(true);
+    } else if (action == "join") {
+      startGroup(false);
+    } else if (action == "leave") {
+      mClient.stop();
+      logInfo("Left voice group.");
+      refreshGroupMenu();
+    } else if (action == "mic_check") {
+      checkMicrophoneFromUi();
+    }
+    return true;
+  }
+
+  void beginEdit(InputField field) {
+    {
+      std::lock_guard lock(mUiMutex);
+      mEditingField = field;
+    }
+    setGroupFieldValue(field, "");
+    pl::input::showKeyboard();
+    refreshGroupMenu();
+  }
+
+  void finishEdit() {
+    {
+      std::lock_guard lock(mUiMutex);
+      mEditingField = InputField::None;
+    }
+    pl::input::hideKeyboard();
+    refreshGroupMenu();
+  }
+
+  std::string groupFieldValue(InputField field) {
+    switch (field) {
+      case InputField::CreateName: return configSnapshot().createGroupName;
+      case InputField::CreatePassword: {
+        std::lock_guard lock(mUiMutex);
+        return mCreatePassword;
+      }
+      case InputField::JoinName: return configSnapshot().joinGroupName;
+      case InputField::JoinPassword: {
+        std::lock_guard lock(mUiMutex);
+        return mJoinPassword;
+      }
+      case InputField::ServerHost: return configSnapshot().serverHost;
+      case InputField::ServerPort: return configSnapshot().serverPort;
+      case InputField::ServerFingerprint: return configSnapshot().certificateSha256;
+      case InputField::Nickname: return configSnapshot().nickname;
+      default: return {};
+    }
+  }
+
+  void setGroupFieldValue(InputField field, const std::string &value) {
+    if (field == InputField::CreatePassword || field == InputField::JoinPassword) {
+      std::lock_guard lock(mUiMutex);
+      if (field == InputField::CreatePassword) mCreatePassword = value;
+      else mJoinPassword = value;
+      return;
+    }
+
+    std::lock_guard lock(mConfigMutex);
+    if (!mConfigFile) return;
+    auto &config = mConfigFile->value();
+    switch (field) {
+      case InputField::CreateName: config.createGroupName = value; break;
+      case InputField::JoinName: config.joinGroupName = value; break;
+      case InputField::ServerHost: config.serverHost = value; break;
+      case InputField::ServerPort: config.serverPort = value; break;
+      case InputField::ServerFingerprint: config.certificateSha256 = value; break;
+      case InputField::Nickname: config.nickname = value; break;
+      default: return;
+    }
+    if (!mConfigFile->save())
+      getSelf().getLogger().warn("Could not save Voice Chat form value.");
+  }
+
+  std::size_t fieldMaxLength(InputField field) const {
+    switch (field) {
+      case InputField::CreateName:
+      case InputField::JoinName: return 32;
+      case InputField::CreatePassword:
+      case InputField::JoinPassword: return 128;
+      case InputField::ServerHost: return 253;
+      case InputField::ServerPort: return 5;
+      case InputField::ServerFingerprint: return 64;
+      case InputField::Nickname: return 24;
+      default: return 0;
+    }
+  }
+
+  void appendToEditingField(const std::string &text) {
+    InputField field;
+    {
+      std::lock_guard lock(mUiMutex);
+      field = mEditingField;
+    }
+    if (field == InputField::None || text.empty()) return;
+    std::string value = groupFieldValue(field);
+    const std::size_t maxLength = fieldMaxLength(field);
+    if (value.size() >= maxLength) return;
+    value.append(text.data(), std::min(text.size(), maxLength - value.size()));
+    setGroupFieldValue(field, value);
+    refreshGroupMenu();
+  }
+
+  void eraseLastCharacter(InputField field) {
+    std::string value = groupFieldValue(field);
+    if (value.empty()) return;
+    do {
+      value.pop_back();
+    } while (!value.empty() &&
+             (static_cast<unsigned char>(value.back()) & 0xC0) == 0x80);
+    setGroupFieldValue(field, value);
+    refreshGroupMenu();
+  }
+
+  bool handleTextInput(const pl::input::TextInputEvent &event) {
+    if (!mUiEnabled.load() || !mGroupMenuVisible.load()) return false;
+    appendToEditingField(event.text);
+    std::lock_guard lock(mUiMutex);
+    return mEditingField != InputField::None;
+  }
+
+  bool handleKeyInput(const pl::input::KeyEvent &event) {
+    if (!mUiEnabled.load() || !mGroupMenuVisible.load() ||
+        !event.isKeyDown) return false;
+    InputField field;
+    {
+      std::lock_guard lock(mUiMutex);
+      field = mEditingField;
+    }
+    if (field == InputField::None) return false;
+    if (event.keyCode == 67) {
+      eraseLastCharacter(field);
+      return true;
+    }
+    if (event.keyCode == 66 || event.keyCode == 4) {
+      finishEdit();
+      return true;
+    }
+    return false;
+  }
+
+  void updateMicrophoneStatus(MicPermissionResult result) {
+    switch (result) {
+      case MicPermissionResult::Granted:
+        mMicStatus = "Allowed";
+        logInfo("Android microphone permission is available.");
+        break;
+      case MicPermissionResult::Requested:
+        mMicStatus = "Permission prompt opened";
+        logInfo("Android microphone permission prompt opened over Minecraft.");
+        break;
+      case MicPermissionResult::Denied:
+        mMicStatus = "Not allowed";
+        logWarn("Microphone access is not allowed.");
+        break;
+      default:
+        mMicStatus = "Launcher permission request unavailable";
+        logWarn("Could not reach the active Minecraft Activity to request microphone permission.");
+        break;
+    }
+  }
+
+  void checkMicrophoneFromUi() {
+    const MicPermissionResult permission =
+        checkOrRequestMicrophonePermission(mSelf.getJavaVM(), true);
+    updateMicrophoneStatus(permission);
+    refreshSettingsSchema();
+    refreshGroupMenu();
+  }
+
+  void refreshGroupSchema() {
+    refreshGroupMenu();
   }
 
   void refreshSettingsSchema() {
@@ -1556,6 +1991,7 @@ private:
   }
 
   void unregisterUi() {
+    setGroupMenuVisible(false);
     unregisterHudButtons();
     pl::modmenu::clearConfigSchema(kModuleId);
     pl::modmenu::clearConfigSchema(kSettingsModuleId);

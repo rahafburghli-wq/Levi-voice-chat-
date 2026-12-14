@@ -122,14 +122,14 @@ jobs:
                   assert manifest["type"] == "preload-native"
                   assert manifest["name"] == "Levi Voice Chat"
                   assert manifest["entry"] == "liblevi_voice_chat.so"
-                  assert manifest["version"] == "0.3.2-beta.1"
+                  assert manifest["version"] == "0.3.3-beta.1"
                   assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
       - name: Upload both Android package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Levi-Voice-Chat-0.3.2-beta.1-Android-ARM64
+          name: Levi-Voice-Chat-0.3.3-beta.1-Android-ARM64
           path: |
             build-arm64/LeviVoiceChat.mcmod
             build-arm64/LeviVoiceChat.levipack
@@ -167,8 +167,9 @@ jobs:
 
             - Public groups can be created and joined with the group name only.
             - Passwords are optional; protected groups use 8–128 characters.
-            - Separate Create Group, Join Group, Server, and Group Members tabs.
-            - MUTE toggle and in-game GROUP roster overlay.
+            - Native in-game GROUP panel with separate Create, Join, Members, and Server tabs.
+            - Refined MUTE and GROUP HUD buttons; MUTE has a clear muted state.
+            - Android microphone permission request appears over the active Minecraft game.
             - Keyboard MUTE shortcut (default M), open microphone while unmuted.
             - Opus mono voice at 48 kHz / 20 ms frames.
             - TLS WebSocket with SHA-256 certificate pinning.
@@ -177,7 +178,7 @@ jobs:
 
             The release contains both LeviVoiceChat.mcmod (LeviMC catalog layout) and LeviVoiceChat.levipack (manual LeviLauncher import).
 
-            Automated build and relay tests only. A real two-device Android voice test is still required.
+            Automated build and relay tests only. Permission prompting and the in-game panel still require physical-device checks; a real two-device Android voice call has not yet been verified.
           files: |
             build-arm64/LeviVoiceChat.mcmod
             build-arm64/LeviVoiceChat.levipack
@@ -186,8 +187,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[catalog-release]')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.2-beta.1
-          name: Levi Voice Chat v0.3.2-beta.1
+          tag_name: v0.3.3-beta.1
+          name: Levi Voice Chat v0.3.3-beta.1
           target_commitish: main
           prerelease: true
           make_latest: false
