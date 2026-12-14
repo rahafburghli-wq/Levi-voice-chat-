@@ -597,7 +597,8 @@ private:
         continue;
       }
       if (ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-        waitSocket(POLLOUT, 100);        continue;
+        waitSocket(POLLOUT, 100);
+        continue;
       }
       if (ret == MBEDTLS_ERR_SSL_TIMEOUT) continue;
       return false;
@@ -1197,6 +1198,7 @@ private:
         "Password (if required)", mJoinPassword, 128));
     schema["nodes"].push_back(buttonNode("join_action", "joinNow", "join",
         "Join Group", "Join this group by name, and enter a password only if it is protected.", "join"));
+
     // Shared server details appear once, and disconnect is not duplicated on both tabs.
     schema["nodes"].push_back(sectionNode("server_connection", "connection",
         "Relay connection", "Use the same relay details as the other people in your group."));
@@ -1802,7 +1804,8 @@ private:
     } else if (action == "field:join_name") {
       beginEdit(InputField::JoinName);
     } else if (action == "field:join_password") {
-      beginEdit(InputField::JoinPassword);    } else if (action == "field:server_host") {
+      beginEdit(InputField::JoinPassword);
+    } else if (action == "field:server_host") {
       beginEdit(InputField::ServerHost);
     } else if (action == "field:server_port") {
       beginEdit(InputField::ServerPort);
