@@ -597,8 +597,7 @@ private:
         continue;
       }
       if (ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-        waitSocket(POLLOUT, 100);
-        continue;
+        waitSocket(POLLOUT, 100);        continue;
       }
       if (ret == MBEDTLS_ERR_SSL_TIMEOUT) continue;
       return false;
@@ -1198,7 +1197,6 @@ private:
         "Password (if required)", mJoinPassword, 128));
     schema["nodes"].push_back(buttonNode("join_action", "joinNow", "join",
         "Join Group", "Join this group by name, and enter a password only if it is protected.", "join"));
-
     // Shared server details appear once, and disconnect is not duplicated on both tabs.
     schema["nodes"].push_back(sectionNode("server_connection", "connection",
         "Relay connection", "Use the same relay details as the other people in your group."));
@@ -1592,6 +1590,9 @@ private:
                       std::string action) {
       targets.push_back(HitTarget{x, y, width, height, std::move(action)});
     };
+    // The full panel surface consumes taps that do not hit a control.
+    // Specific controls are appended afterwards and win reverse-order hit testing.
+    addHit(panelX, panelY, panelWidth, panelHeight, "panel");
     auto addButton = [&](float x, float y, float width, float height,
                          const std::string &label, bool active,
                          const std::string &action, std::uint32_t color = 0xFF263747) {
@@ -1780,6 +1781,10 @@ private:
       return true;
     }
 
+    if (action == "panel") {
+      // A background/label tap inside the panel must not dismiss it.
+      return true;
+    }
     if (action == "close") {
       setGroupMenuVisible(false);
     } else if (action == "tab:create") {
@@ -1797,8 +1802,7 @@ private:
     } else if (action == "field:join_name") {
       beginEdit(InputField::JoinName);
     } else if (action == "field:join_password") {
-      beginEdit(InputField::JoinPassword);
-    } else if (action == "field:server_host") {
+      beginEdit(InputField::JoinPassword);    } else if (action == "field:server_host") {
       beginEdit(InputField::ServerHost);
     } else if (action == "field:server_port") {
       beginEdit(InputField::ServerPort);
