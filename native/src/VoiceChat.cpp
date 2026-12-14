@@ -1592,6 +1592,9 @@ private:
                       std::string action) {
       targets.push_back(HitTarget{x, y, width, height, std::move(action)});
     };
+    // The full panel surface consumes taps that do not hit a control.
+    // Specific controls are appended afterwards and win reverse-order hit testing.
+    addHit(panelX, panelY, panelWidth, panelHeight, "panel");
     auto addButton = [&](float x, float y, float width, float height,
                          const std::string &label, bool active,
                          const std::string &action, std::uint32_t color = 0xFF263747) {
@@ -1780,6 +1783,10 @@ private:
       return true;
     }
 
+    if (action == "panel") {
+      // A background/label tap inside the panel must not dismiss it.
+      return true;
+    }
     if (action == "close") {
       setGroupMenuVisible(false);
     } else if (action == "tab:create") {

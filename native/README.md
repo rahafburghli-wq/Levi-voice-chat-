@@ -16,7 +16,7 @@ Deploy a relay server using [the server README](../server/README.md). You need i
 1. Install the mod through LeviMC Resources when its listing is live, or manually import the Android .levipack from the GitHub release.
 2. Enable **Voice Chat Groups** in LeviLauncher.
 3. Enter a world and tap the **GROUP** HUD button. This opens a native in-game panel; group creation and joining no longer require the LeviLauncher Mod Menu.
-4. Tap **X** to close the panel.
+4. Tap **X** or tap outside the panel to close it. Taps on non-interactive areas inside the panel leave it open.
 
 ### Create Group tab
 
@@ -47,7 +47,7 @@ Tap each field to edit the relay hostname, TLS port, certificate SHA-256 fingerp
 - Tap **MUTE** once to mute. The button changes to its muted appearance.
 - Tap **MUTE** again to unmute. While unmuted, your microphone sends live audio to the group.
 - Press the configured keyboard key to toggle the same mute state. The default is **M**; change it under **Voice Chat Settings → Controls**.
-- Tap **GROUP** to open the in-game group panel; use **X** to close it.
+- Tap **GROUP** to open the in-game group panel; use **X** or an outside tap to close it. Taps on its background or labels do not dismiss it.
 - To disconnect, open **GROUP → Members** and choose **Leave Voice Group**.
 
 ## 4. Voice Chat Settings

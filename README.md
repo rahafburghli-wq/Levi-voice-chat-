@@ -1,4 +1,4 @@
-# Levi Voice Chat 0.3.3-beta.1
+# Levi Voice Chat 0.3.3-beta.2
 
 **Group voice chat for Minecraft Bedrock on LeviLauncher Android.** Create public or password-protected voice groups, talk with up to 10 players, and manage the group from a native in-game panel.
 
@@ -43,7 +43,7 @@ Tap **GROUP** while in a world to open the panel. Its tabs have separate purpose
 - **Members:** view the live roster and leave the current group.
 - **Server:** configure the shared relay host, TLS port, certificate fingerprint, and nickname. This tab also includes **Check Mic**.
 
-Tap **X** to close the panel. Tap a field to open the Android keyboard. Password characters are masked in the panel.
+Tap **X** or tap outside the panel to close it. Taps on empty panel areas, labels, and helper text are ignored so they do not dismiss the menu. Tap a field to open the Android keyboard. Password characters are masked in the panel.
 
 ## In-game controls
 
