@@ -2,7 +2,7 @@
   "type": "preload-native",
   "name": "Levi Voice Chat",
   "author": "Levi Voice Chat contributors",
-  "version": "0.3.3-beta.2",
+  "version": "0.3.3-beta.3",
   "entry": "liblevi_voice_chat.so",
   "minecraft_versions": ["1.26.70*"]
 }

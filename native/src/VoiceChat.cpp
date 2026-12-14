@@ -675,6 +675,8 @@ private:
   }
 };
 
+enum class GroupStatusLevel { Info, Success, Error };
+
 struct VoiceMember { std::string nickname; bool muted = false; };
 
 class VoiceClient {
@@ -685,37 +687,65 @@ public:
     std::lock_guard lock(mMembersMutex);
     mRosterChanged = std::move(callback);
   }
+  void setStatusChangedCallback(
+      std::function<void(std::string, std::string, GroupStatusLevel)> callback) {
+    std::lock_guard lock(mStatusMutex);
+    mStatusChanged = std::move(callback);
+  }
   std::vector<VoiceMember> membersSnapshot() const {
     std::lock_guard lock(mMembersMutex);
     return mMembers;
   }
 
-  void start(ServerSettings settings, std::string password, std::string action) {
+  bool active() const { return mConnected.load() || mAttempting.load(); }
+
+  bool start(ServerSettings settings, std::string password, std::string action) {
     stop();
     if ((!password.empty() && password.size() < 8) || password.size() > 128) {
       logError("Leave the password blank for a public group, or use 8–128 characters.");
-      return;
+      publishStatus("PASSWORD NOT VALID",
+                    "Leave it blank for a public group, or use 8–128 characters.",
+                    GroupStatusLevel::Error);
+      return false;
     }
     if (settings.groupName.empty() || settings.groupName.size() > 32 ||
-        settings.nickname.empty() || settings.nickname.size() > 24 ||
-        settings.host.empty()) {
-      logError("Fill in the server host, nickname, and group name.");
-      return;
+        settings.nickname.empty() || settings.nickname.size() > 24) {
+      logError("Fill in the group name and nickname.");
+      publishStatus("GROUP DETAILS MISSING",
+                    "Enter a group name and your nickname before continuing.",
+                    GroupStatusLevel::Error);
+      return false;
     }
-    mStop = false;
+    if (settings.host.empty() || settings.port.empty() ||
+        !validHexFingerprint(settings.certificateSha256)) {
+      logError("Set the relay host, port, and 64-character TLS SHA-256 fingerprint first.");
+      publishStatus("SERVER DETAILS MISSING",
+                    "Open Server and enter the relay host, TLS port and certificate fingerprint.",
+                    GroupStatusLevel::Error);
+      return false;
+    }
     if (action != "create" && action != "join") {
       logError("Unknown group action.");
-      return;
+      publishStatus("UNKNOWN GROUP ACTION", "Please try Create Group or Join Group again.",
+                    GroupStatusLevel::Error);
+      return false;
     }
+    mStop = false;
+    mAttempting = true;
+    publishStatus(action == "create" ? "CREATING GROUP..." : "JOINING GROUP...",
+                  "Connecting to the voice relay and waiting for confirmation.",
+                  GroupStatusLevel::Info);
     mThread = std::thread([this, settings = std::move(settings),
                            password = std::move(password),
                            action = std::move(action)]() mutable {
       run(settings, password, action);
       mConnected = false;
+      mAttempting = false;
       mAudio.stop();
       clearMembers();
       logInfo("Voice session ended.");
     });
+    return true;
   }
 
   void stop() {
@@ -723,6 +753,7 @@ public:
     if (mThread.joinable() && mThread.get_id() != std::this_thread::get_id())
       mThread.join();
     mConnected = false;
+    mAttempting = false;
     mAudio.stop();
     clearMembers();
   }
@@ -733,12 +764,24 @@ public:
 private:
   std::atomic_bool mStop{false};
   std::atomic_bool mConnected{false};
+  std::atomic_bool mAttempting{false};
   std::atomic_bool mMuted{false};
   std::thread mThread;
   AudioEngine mAudio;
   mutable std::mutex mMembersMutex;
   std::vector<VoiceMember> mMembers;
   std::function<void()> mRosterChanged;
+  std::mutex mStatusMutex;
+  std::function<void(std::string, std::string, GroupStatusLevel)> mStatusChanged;
+
+  void publishStatus(std::string title, std::string detail, GroupStatusLevel level) {
+    std::function<void(std::string, std::string, GroupStatusLevel)> callback;
+    {
+      std::lock_guard lock(mStatusMutex);
+      callback = mStatusChanged;
+    }
+    if (callback) callback(std::move(title), std::move(detail), level);
+  }
 
   void updateMembers(const json &message) {
     std::vector<VoiceMember> next;
@@ -776,7 +819,13 @@ private:
   void run(const ServerSettings &settings, const std::string &password,
            const std::string &action) {
     SecureWebSocket socket;
-    if (!socket.connect(settings, mStop)) return;
+    if (!socket.connect(settings, mStop)) {
+      if (!mStop.load())
+        publishStatus("CONNECTION FAILED",
+                      "Check the Server tab's host, port and certificate fingerprint.",
+                      GroupStatusLevel::Error);
+      return;
+    }
 
     json join = {
       {"type", "join"},
@@ -787,6 +836,9 @@ private:
     };
     if (!socket.sendText(join.dump())) {
       logError("Could not send group join request.");
+      publishStatus("GROUP REQUEST FAILED",
+                    "The relay did not receive your request. Please try again.",
+                    GroupStatusLevel::Error);
       return;
     }
 
@@ -795,6 +847,9 @@ private:
         kSampleRate, 1, OPUS_APPLICATION_VOIP, &opusError);
     if (!encoder || opusError != OPUS_OK) {
       logError("Could not initialize Opus encoder: %d", opusError);
+      publishStatus("VOICE AUDIO COULD NOT START",
+                    "The relay accepted the request, but voice audio could not initialize.",
+                    GroupStatusLevel::Error);
       if (encoder) opus_encoder_destroy(encoder);
       return;
     }
@@ -886,10 +941,17 @@ private:
               const int count = message.value("count", 0);
               logInfo("Joined group '%s' (%d/10 members).",
                       settings.groupName.c_str(), count);
+              publishStatus(action == "create" ? "GROUP CREATED!" : "JOINED GROUP!",
+                            "Connected to \"" + settings.groupName +
+                                "\". Open Members to see who's here.",
+                            GroupStatusLevel::Success);
               updateMembers(message);
               audioStarted = mAudio.start();
               if (!audioStarted) {
                 logError("Audio could not start. Allow microphone permission for LeviLauncher in Android settings.");
+                publishStatus("GROUP READY, AUDIO NOT READY",
+                              "The group exists, but voice audio could not start. Check microphone permission.",
+                              GroupStatusLevel::Error);
                 mStop = true;
               }
             }
@@ -899,6 +961,8 @@ private:
           } else if (type == "error") {
             const std::string reason = message.value("message", "Voice server error");
             logError("Group join failed: %s", reason.c_str());
+            publishStatus(action == "create" ? "COULD NOT CREATE GROUP" : "COULD NOT JOIN GROUP",
+                          reason, GroupStatusLevel::Error);
             mStop = true;
           }
         } else if (frame.opcode == 0x2 && frame.payload.size() > 17 &&
@@ -927,6 +991,13 @@ private:
       }
     }
 
+    if (!mStop.load()) {
+      publishStatus(joined ? "DISCONNECTED FROM GROUP" : "CONNECTION ENDED",
+                    joined
+                      ? "The relay connection closed. Try joining the group again."
+                      : "The server did not confirm the group request. Check Server settings.",
+                    GroupStatusLevel::Error);
+    }
     mStop = true;
     if (joined) socket.sendText(R"({"type":"leave"})");
     clearMembers();
@@ -981,6 +1052,10 @@ public:
     mClient.setRosterChangedCallback([this]() {
       refreshGroupMenu();
     });
+    mClient.setStatusChangedCallback(
+        [this](std::string title, std::string detail, GroupStatusLevel level) {
+          setGroupStatus(std::move(title), std::move(detail), level);
+        });
 
     const auto config = configSnapshot();
     const bool groupsRegistered =
@@ -1072,6 +1147,9 @@ private:
   std::string mCreatePassword;
   std::string mJoinPassword;
   std::string mMicStatus = "Not checked";
+  std::string mGroupStatusTitle = "NOT CONNECTED";
+  std::string mGroupStatusDetail = "Create a group or join one to start voice chat.";
+  GroupStatusLevel mGroupStatusLevel = GroupStatusLevel::Info;
   std::string mMenuAppearance = "comfortable";
   std::atomic_bool mGroupMenuVisible{false};
   std::atomic_bool mUiEnabled{false};
@@ -1406,6 +1484,9 @@ private:
     if (permission != MicPermissionResult::Granted) {
       updateMicrophoneStatus(permission);
       logWarn("Allow LeviLauncher microphone permission, then tap Create or Join again.");
+      setGroupStatus("MICROPHONE PERMISSION NEEDED",
+                     "Allow microphone access, then tap Create Group or Join Group again.",
+                     GroupStatusLevel::Info);
       refreshGroupMenu();
       return;
     }
@@ -1428,12 +1509,16 @@ private:
       }
     }
 
-    if (mClient.connected()) {
-      logWarn("Leave the current group before connecting to another group.");
+    if (mClient.active()) {
+      logWarn("Leave the current group or wait for the connection attempt to finish.");
+      setGroupStatus(mClient.connected() ? "ALREADY IN A GROUP" : "REQUEST ALREADY IN PROGRESS",
+                     "Leave the current group or wait for the current request to finish.",
+                     GroupStatusLevel::Error);
       return;
     }
-    mClient.start(std::move(settings), std::move(password), create ? "create" : "join");
-    {
+    const bool started = mClient.start(
+        std::move(settings), std::move(password), create ? "create" : "join");
+    if (started) {
       std::lock_guard lock(mUiMutex);
       if (create) mCreatePassword.clear();
       else mJoinPassword.clear();
@@ -1524,6 +1609,16 @@ private:
     refreshGroupMenu();
   }
 
+  void setGroupStatus(std::string title, std::string detail, GroupStatusLevel level) {
+    {
+      std::lock_guard lock(mUiMutex);
+      mGroupStatusTitle = std::move(title);
+      mGroupStatusDetail = std::move(detail);
+      mGroupStatusLevel = level;
+    }
+    refreshGroupMenu();
+  }
+
   void refreshGroupMenu() {
     if (!mGroupMenuVisible.load() || !mUiEnabled.load() || mSelf.isUnloaded()) return;
     const auto surface = pl::modmenu::getHudSurfaceSize();
@@ -1535,10 +1630,16 @@ private:
     const auto config = configSnapshot();
     std::string createPassword;
     std::string joinPassword;
+    std::string groupStatusTitle;
+    std::string groupStatusDetail;
+    GroupStatusLevel groupStatusLevel;
     {
       std::lock_guard lock(mUiMutex);
       createPassword = mCreatePassword;
       joinPassword = mJoinPassword;
+      groupStatusTitle = mGroupStatusTitle;
+      groupStatusDetail = mGroupStatusDetail;
+      groupStatusLevel = mGroupStatusLevel;
     }
 
     const float panelWidth = std::max(280.0f, std::min(760.0f, screenWidth - 36.0f));
@@ -1605,6 +1706,22 @@ private:
       addText(x, y, 18.0f, 0xFFF5FAF7, label, width, height);
       addHit(x, y, width, height, action);
     };
+    auto addStatusCard = [&](float y) {
+      const std::uint32_t background = groupStatusLevel == GroupStatusLevel::Success
+          ? 0xFF17382D
+          : (groupStatusLevel == GroupStatusLevel::Error ? 0xFF3D2429 : 0xFF203344);
+      const std::uint32_t foreground = groupStatusLevel == GroupStatusLevel::Success
+          ? 0xFF75E2AF
+          : (groupStatusLevel == GroupStatusLevel::Error ? 0xFFFF9999 : 0xFFB9D9EE);
+      addRect(pl::modmenu::DrawCommandType::RectFilled, contentX, y,
+              contentW, 58.0f, background, 9.0f);
+      addRect(pl::modmenu::DrawCommandType::Rect, contentX, y,
+              contentW, 58.0f, foreground, 9.0f);
+      addText(contentX + 12.0f, y + 22.0f, 15.0f, foreground,
+              groupStatusTitle, contentW - 24.0f, 20.0f);
+      addText(contentX + 12.0f, y + 44.0f, 12.0f, 0xFFE0E8EF,
+              groupStatusDetail, contentW - 24.0f, 18.0f);
+    };
     auto addField = [&](float y, const std::string &label,
                         const std::string &value, const std::string &placeholder,
                         const std::string &action) {
@@ -1662,6 +1779,7 @@ private:
                 false, "create", 0xFF1F6549);
       addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
               "Public groups can be joined by name. Passwords need 8–128 characters.");
+      addStatusCard(y + 100.0f);
     } else if (page == GroupPage::Join) {
       float y = bodyY + 2.0f;
       y += addField(y, "GROUP NAME", config.joinGroupName,
@@ -1675,6 +1793,7 @@ private:
                 false, "join", 0xFF245B80);
       addText(contentX + 4.0f, y + 78.0f, 15.0f, 0xFF9DADBC,
               "Join only works for an existing group. Protected groups need their password.");
+      addStatusCard(y + 100.0f);
     } else if (page == GroupPage::Members) {
       const auto members = mClient.membersSnapshot();
       const float listY = bodyY + 2.0f;
@@ -1716,7 +1835,14 @@ private:
       addButton(contentX, bottomY - 52.0f, contentW, 48.0f,
                 "LEAVE VOICE GROUP", false, "leave", 0xFF63313A);
     } else {
-      float y = bodyY - 2.0f;
+      float y = bodyY + 2.0f;
+      addText(contentX + 4.0f, y + 14.0f, 15.0f, 0xFF8FE0B6,
+              "VOICE CHAT RELAY");
+      addText(contentX + 4.0f, y + 34.0f, 13.0f, 0xFFAEBCC8,
+              "Not your Minecraft world server.");
+      addText(contentX + 4.0f, y + 51.0f, 13.0f, 0xFFAEBCC8,
+              "Everyone in your group uses the same relay details.");
+      y += 64.0f;
       y += addField(y, "VOICE SERVER HOST", config.serverHost,
                     "Enter relay hostname (no https://)", "field:server_host");
       y += 3.0f;
@@ -1820,6 +1946,8 @@ private:
     } else if (action == "leave") {
       mClient.stop();
       logInfo("Left voice group.");
+      setGroupStatus("LEFT VOICE GROUP", "You are disconnected from the voice group.",
+                     GroupStatusLevel::Info);
       refreshGroupMenu();
     } else if (action == "mic_check") {
       checkMicrophoneFromUi();

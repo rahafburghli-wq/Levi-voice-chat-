@@ -24,7 +24,7 @@ Tap the group-name field and enter a unique name. The password is optional:
 - Leave it blank for a **public group**. Anyone who knows the group name can join.
 - Enter 8–128 characters to make it password-protected.
 
-Press **Create Group & Connect**. The relay reserves the name if it is unused.
+Press **Create Group & Connect**. The panel first shows **CREATING GROUP...** and then displays **GROUP CREATED!** only after the relay confirms that the group was accepted. If the relay rejects the request or the connection fails, the panel shows the reason so the button never looks silently unresponsive.
 
 ### Join Group tab
 
@@ -40,7 +40,7 @@ See the live group roster, including each member's nickname and microphone mute 
 
 ### Server tab
 
-Tap each field to edit the relay hostname, TLS port, certificate SHA-256 fingerprint, and nickname. Values are saved as they are entered. The tab also includes **Check Mic**, which requests Android microphone permission through the active Minecraft Activity when access is missing.
+The **Server** tab configures the separate **voice-chat relay**. It is **not your Minecraft world server** and it does not host your Minecraft world. The relay carries voice between players. Tap each field to edit its hostname, TLS port, certificate SHA-256 fingerprint, and your nickname. Everyone in the voice group must use the same relay host, port, and fingerprint. Values are saved as they are entered. The tab also includes **Check Mic**, which requests Android microphone permission through the active Minecraft Activity when access is missing.
 
 ## 3. Use voice chat
 
