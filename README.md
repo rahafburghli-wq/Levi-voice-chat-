@@ -1,4 +1,4 @@
-# Levi Voice Chat 0.3.3-beta.2
+# Levi Voice Chat 0.3.3-beta.3
 
 **Group voice chat for Minecraft Bedrock on LeviLauncher Android.** Create public or password-protected voice groups, talk with up to 10 players, and manage the group from a native in-game panel.
 
